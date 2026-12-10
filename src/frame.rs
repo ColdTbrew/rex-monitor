@@ -37,6 +37,42 @@ pub struct Gpu {
     pub temp_c: Option<f32>,
     pub power_w: Option<f32>,
     pub age_s: Option<u32>,
+    pub mem_util: Option<f32>,
+    pub power_limit_w: Option<f32>,
+    pub sm_mhz: Option<u32>,
+    pub sm_max_mhz: Option<u32>,
+    pub throttle: Option<u64>,
+    pub fan: Option<f32>,
+}
+
+pub const THROTTLE_POWER: u64 = 0x4;
+pub const THROTTLE_THERMAL: u64 = 0x20 | 0x40;
+pub const THROTTLE_HW: u64 = 0x8 | 0x80;
+
+impl Gpu {
+    pub fn throttle_tags(&self) -> Vec<&'static str> {
+        let m = self.throttle.unwrap_or(0);
+        let mut v = Vec::new();
+        if m & THROTTLE_THERMAL != 0 {
+            v.push("thermal");
+        }
+        if m & THROTTLE_HW != 0 {
+            v.push("hw");
+        }
+        if m & THROTTLE_POWER != 0 {
+            v.push("pwr");
+        }
+        v
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuProc {
+    pub gpu: Option<u32>,
+    pub pid: u32,
+    pub vram_mib: Option<f64>,
+    pub user: String,
+    pub cmd: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +140,15 @@ pub struct Frame {
     pub gpus: Vec<Gpu>,
     pub gpu_dead: bool,
     pub procs: Vec<Proc>,
+    pub gpu_procs: Option<Vec<GpuProc>>,
+    pub shm_kb: Option<(u64, u64)>,
+    pub oom_kills: Option<u64>,
+}
+
+fn hex(s: Option<&str>) -> Option<u64> {
+    let s = s?.trim();
+    let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    u64::from_str_radix(h, 16).ok()
 }
 
 fn num<T: std::str::FromStr>(s: Option<&str>) -> Option<T> {
@@ -121,7 +166,7 @@ fn unescape_mount(s: &str) -> String {
 }
 
 const TAGS: &[&str] = &[
-    "N", "C", "I", "K", "M", "L", "U", "NET", "D", "GI", "G", "G!", "P", "END",
+    "N", "C", "I", "K", "M", "L", "U", "NET", "D", "GI", "G", "G!", "P", "GP", "SHM", "OOM", "END",
 ];
 
 pub fn parse(body: &str) -> Option<Frame> {
@@ -244,11 +289,40 @@ pub fn parse(body: &str) -> Option<Frame> {
                             temp_c: num(c.get(4).copied()),
                             power_w: num(c.get(5).copied()),
                             age_s: num(Some(age)),
+                            mem_util: num(c.get(6).copied()),
+                            power_limit_w: num(c.get(7).copied()),
+                            sm_mhz: num(c.get(8).copied()),
+                            sm_max_mhz: num(c.get(9).copied()),
+                            throttle: hex(c.get(10).copied()),
+                            fan: num(c.get(11).copied()),
                         });
                     }
                 }
             }
             "G!" => f.gpu_dead = true,
+            "GP" => {
+                let list = f.gpu_procs.get_or_insert_with(Vec::new);
+                let gpu = it.next();
+                if gpu == Some("-") {
+                    continue;
+                }
+                if let (Some(pid), Some(vram), Some(user)) = (num(it.next()), it.next(), it.next())
+                {
+                    list.push(GpuProc {
+                        gpu: num(gpu),
+                        pid,
+                        vram_mib: num(Some(vram)),
+                        user: user.to_string(),
+                        cmd: it.collect::<Vec<_>>().join(" "),
+                    });
+                }
+            }
+            "SHM" => {
+                if let (Some(size), Some(used)) = (num(it.next()), num(it.next())) {
+                    f.shm_kb = Some((size, used));
+                }
+            }
+            "OOM" => f.oom_kills = num(it.next()),
             "P" => {
                 if let (Some(pid), Some(user), Some(cpu), Some(mem), Some(rss_kb)) = (
                     num(it.next()),
@@ -369,23 +443,58 @@ mod tests {
     }
 
     #[test]
+    fn gpu_detail_fields_procs_shm_and_oom() {
+        let f = parse("N 0 \nC 1 0 1 8\nSHM 1000 250\nGP -\nGP 0 4242 40000 alice train.py --lr 3e-4\nGP 1 1 [N/A] root init\nGP ? 7 10 bob x\nOOM 3\nG 0,97,64011,81920,71,275.70,88,300.00,1410,1980,0x0024,[N/A] 0\nG 1,3,1,81920,40,60.10,0,300.00,210,1410,0x0000000000000001,[N/A] 0\nEND 0").unwrap();
+        let g = &f.gpus[0];
+        assert_eq!(g.mem_util, Some(88.0));
+        assert_eq!(g.power_limit_w, Some(300.0));
+        assert_eq!((g.sm_mhz, g.sm_max_mhz), (Some(1410), Some(1980)));
+        assert_eq!(g.throttle, Some(0x24));
+        assert_eq!(g.fan, None);
+        assert_eq!(g.throttle_tags(), vec!["thermal", "pwr"]);
+        assert!(f.gpus[1].throttle_tags().is_empty());
+        let p = f.gpu_procs.as_ref().unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].gpu, Some(0));
+        assert_eq!(p[0].cmd, "train.py --lr 3e-4");
+        assert_eq!(p[1].vram_mib, None);
+        assert_eq!(p[2].gpu, None);
+        assert_eq!(f.shm_kb, Some((1000, 250)));
+        assert_eq!(f.oom_kills, Some(3));
+    }
+
+    #[test]
+    fn empty_gpu_proc_list_is_distinct_from_absent() {
+        let f = parse("N 0 \nC 1 0 1 8\nGP -\nEND 0").unwrap();
+        assert_eq!(f.gpu_procs, Some(vec![]));
+        let f = parse("N 1 \nC 1 0 1 8\nG 0,1,2,3 0\nEND 1").unwrap();
+        assert_eq!(f.gpu_procs, None);
+        assert_eq!(f.gpus[0].throttle, None);
+    }
+
+    #[test]
     fn mount_paths_with_spaces_are_unescaped() {
         let f = parse("N 0 \nC 1 0 1 8\nD /mnt/my\\040disk 100 50\nEND 0").unwrap();
         assert_eq!(f.mounts.unwrap()[0].path, "/mnt/my disk");
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn real_probe_output_parses() {
+    fn run_probe(path: Option<&str>, envs: &[(&str, String)]) -> (Vec<Frame>, String) {
         use std::io::{Read, Write};
         use std::process::{Command, Stdio};
         let probe = include_str!("../probe/linux.sh");
-        let mut child = Command::new("bash")
-            .args(["-c", probe, "rexmon", "3", "1"])
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", probe, "rexmon", "3", "1"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("bash");
+            .stdout(Stdio::piped());
+        if let Some(dir) = path {
+            let old = std::env::var("PATH").unwrap_or_default();
+            cmd.env("PATH", format!("{dir}:{old}"));
+        }
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("bash");
         let mut stdin = child.stdin.take().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         stdin.write_all(b"d\n").unwrap();
@@ -404,15 +513,51 @@ mod tests {
             .filter(|s| !s.is_empty())
             .map(|s| parse(s).expect(s))
             .collect();
+        for line in out.lines() {
+            assert!(line.chars().count() < 80, "line too long: {line}");
+        }
+        (frames, out)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_probe_output_parses() {
+        let (frames, out) = run_probe(None, &[]);
         assert!(frames.len() >= 2, "{out}");
         assert_eq!(frames[0].seq, 0);
         assert!(frames[0].info.as_ref().is_some_and(|i| i.ncpu > 0));
+        assert!(frames[0].oom_kills.is_some());
         assert!(frames[1].info.is_none());
         assert!(frames[1].detail);
         assert_eq!(frames[1].cores.len() as u32, frames[0].ncpu);
         assert!(!frames[1].procs.is_empty());
-        for line in out.lines() {
-            assert!(line.chars().count() < 80, "line too long: {line}");
-        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_probe_with_fake_nvidia_smi() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-nv");
+        let mut train = std::process::Command::new("python3")
+            .args(["-u", &format!("{dir}/train.py"), "--lr", "3e-4"])
+            .spawn()
+            .expect("python3");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (frames, out) = run_probe(Some(dir), &[("FAKE_NV_PIDS", train.id().to_string())]);
+        train.kill().ok();
+        train.wait().ok();
+        let f = &frames[0];
+        assert_eq!(f.gpu_info.len(), 2, "{out}");
+        let procs = f.gpu_procs.as_ref().expect("GP lines on frame 0");
+        let job = procs.iter().find(|p| p.pid == train.id()).expect(&out);
+        assert_eq!(job.gpu, Some(0));
+        assert_eq!(job.cmd, "train.py --lr 3e-4");
+        assert_eq!(job.vram_mib, Some(40000.0));
+        let g = frames
+            .iter()
+            .flat_map(|f| f.gpus.iter())
+            .find(|g| g.index == 0)
+            .expect(&out);
+        assert_eq!(g.throttle, Some(0x4));
+        assert_eq!(g.sm_max_mhz, Some(1410));
     }
 }

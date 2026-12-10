@@ -522,6 +522,9 @@ fn on_collector_event(app: &mut App, ev: Event) {
                 }
                 let alerts = app.hosts[i].apply(f, now);
                 app.on_alerts(&host, alerts);
+                for n in std::mem::take(&mut app.hosts[i].notes) {
+                    app.push_log(&host, n.level, n.glyph, n.text);
+                }
                 app.last_tick = Some(SystemTime::now());
             }
         }

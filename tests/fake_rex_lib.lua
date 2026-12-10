@@ -23,9 +23,11 @@ end
 
 local PROFILES = {
   s15 = { ncpu = 56, mem = 264031232, cpu = 86, memp = 47, load = 1.3, rx = 2.1e6, tx = 0.8e6, kern = '5.15.0-198-generic', host = 'dev15',
-          gpus = { 'NVIDIA_TITAN_Xp', 12288, { 97, 94, 91, 88 } }, disks = { { '/', 853155300, 0.81 }, { '/data', 7814026584, 0.64 } } },
+          gpus = { 'NVIDIA_TITAN_Xp', 12288, { 97, 94, 91, 88 } }, oom = 2, shm = { 132015616, 0.41 },
+          jobs = { { 'alice', 'train.py --cfg vit_l.yaml', { 0, 1, 2, 3 }, 10900 } }, disks = { { '/', 853155300, 0.81 }, { '/data', 7814026584, 0.64 } } },
   s2 = { ncpu = 48, mem = 131432296, cpu = 41, memp = 78, load = 0.35, rx = 14.2e6, tx = 3.1e6, kern = '5.15.0-198-generic', host = 'dev02',
-         gpus = { 'NVIDIA_A100_80GB_PCIe', 81920, { 31 } }, disks = { { '/', 853155300, 0.68 }, { '/data', 2305645836, 0.84 } } },
+         gpus = { 'NVIDIA_A100_80GB_PCIe', 81920, { 31 } }, oom = 0, shm = { 65716148, 0.03 },
+         jobs = { { 'bob', '-m llama_recipes.finetuning --lr 2e-5', { 0 }, 57000 } }, disks = { { '/', 853155300, 0.68 }, { '/data', 2305645836, 0.84 } } },
   s6 = { ncpu = 64, mem = 131432296, cpu = 12, memp = 24, load = 0.12, rx = 0.5e6, tx = 0.2e6, kern = '6.8.0-49-generic', host = 'dev06',
          disks = { { '/', 468346880, 0.52 } } },
 }
@@ -79,11 +81,22 @@ function profile_renderer(name)
     add(string.format('NET eno1 %d %d', rx, tx))
     if q % 15 == 0 or b.drill then
       for _, d in ipairs(p.disks) do add(string.format('D %s %d %d', d[1], d[2], math.floor(d[2] * d[3]))) end
+      if p.shm then add(string.format('SHM %d %d', p.shm[1], math.floor(p.shm[1] * p.shm[2]))) end
+      if p.gpus then
+        add('GP -')
+        for ji, j in ipairs(p.jobs or {}) do
+          for _, g in ipairs(j[3]) do add(string.format('GP %d %d %d %s %s', g, 4000 + ji * 100 + g, j[4], j[1], j[2])) end
+        end
+      end
     end
+    add('OOM ' .. (p.oom or 0))
     if p.gpus then
       for i, u in ipairs(p.gpus[3]) do
         local util = math.max(0, math.min(100, math.floor(u + 8 * noise())))
-        add(string.format('G %d,%d,%d,%d,%d,%.2f 1', i - 1, util, math.floor(p.gpus[2] * 0.7), p.gpus[2], 60 + math.floor(util / 4), 150 + util))
+        local temp = 60 + math.floor(util / 4)
+        local thr = (i == 1 and util > 90) and '0x0004' or '0x0000'
+        add(string.format('G %d,%d,%d,%d,%d,%.2f,%d,250.00,%d,1911,%s,%d 1', i - 1, util, math.floor(p.gpus[2] * 0.9), p.gpus[2], temp, 150 + util,
+          math.floor(util * 0.6), 1100 + util * 7, thr, 30 + math.floor(util / 2)))
       end
     end
     if b.drill then

@@ -24,6 +24,16 @@ const NEUTRAL: Threshold = Threshold {
     crit: 102.0,
     release: 0.0,
 };
+const VRAM: Threshold = Threshold {
+    warn: 90.0,
+    crit: 95.0,
+    release: 2.0,
+};
+const SHM: Threshold = Threshold {
+    warn: 80.0,
+    crit: 90.0,
+    release: 2.0,
+};
 const DASHED: border::Set = border::Set {
     top_left: "╭",
     top_right: "╮",
@@ -595,6 +605,9 @@ fn card_block<'a>(app: &App, h: &Host, selected: bool, now: Instant) -> Block<'a
         format!("{} ", h.name),
         if selected { t.value() } else { t.text() },
     ));
+    if h.training() {
+        title.push(Span::styled("train ", t.accent()));
+    }
     let b = Block::bordered()
         .border_style(border_st)
         .title(Line::from(title))
@@ -775,7 +788,235 @@ fn spark(
     }
 }
 
+fn throttle_word(h: &Host, short: bool) -> Option<(String, Level)> {
+    let th = h.throttled();
+    let has = |tag: &str| th.iter().any(|(_, t)| t.contains(&tag));
+    let (tag, level) = if has("thermal") {
+        (if short { "hot" } else { "thermal" }, Level::Crit)
+    } else if has("hw") {
+        (if short { "hw" } else { "hw slow" }, Level::Crit)
+    } else if has("pwr") {
+        (if short { "pwr" } else { "pwr cap" }, Level::Warn)
+    } else {
+        return None;
+    };
+    let n = th.len();
+    Some((
+        if n > 1 {
+            format!("▲ {tag} ×{n}")
+        } else {
+            format!("▲ {tag} g{}", th[0].0)
+        },
+        level,
+    ))
+}
+
+fn job_line(buf: &mut Buffer, app: &App, h: &Host, x: u16, y: u16, tw: u16) {
+    let t = &app.theme;
+    let Some(j) = h.jobs.first() else { return };
+    let more = if h.jobs.len() > 1 {
+        format!("+{}", h.jobs.len() - 1)
+    } else {
+        String::new()
+    };
+    let gl = j.gpu_label();
+    let mut p = Pen {
+        buf,
+        x,
+        y,
+        end: (x + tw).saturating_sub(w(&more) + w(&gl) + 2),
+    };
+    p.add("▸ ", t.accent())
+        .add(j.name(), t.value())
+        .add(" ", t.text())
+        .add(&j.user, t.dim());
+    let mut q = Pen {
+        buf,
+        x: (x + tw).saturating_sub(w(&more) + w(&gl) + 1),
+        y,
+        end: x + tw,
+    };
+    q.add(&gl, t.text());
+    if !more.is_empty() {
+        q.add(" ", t.text()).add(&more, t.dim());
+    }
+}
+
+fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
+    let t = &app.theme;
+    let Some(fr) = h.frame.as_ref() else { return };
+    let dim = !live(app, h, now);
+    let (x, tw) = (r.x, r.width);
+    let mx = x + tw / 2;
+    let mut y = r.y;
+    let gpus = h.gpus();
+    put(buf, x, y, "GPU", t.dim(), tw);
+    put(buf, mx, y, "VRAM", t.dim(), tw / 2);
+    y += 1;
+    let util = tween(app, &h.hist.gpu, h, now).or(h.gpu_avg());
+    let vram = h.vram_pct();
+    let vst = if dim {
+        t.dim()
+    } else {
+        t.level(VRAM.level(vram.unwrap_or(0.0)))
+    };
+    big(
+        buf,
+        x,
+        y,
+        util,
+        if dim { t.dim() } else { t.value() },
+        t.dim(),
+        tw / 2,
+    );
+    big(buf, mx, y, vram, vst, t.dim(), tw / 2);
+    y += 3;
+    aurora(
+        buf,
+        app,
+        &h.hist.gpu.tail(tw as usize * 2),
+        Rect {
+            x,
+            y,
+            width: tw,
+            height: 2,
+        },
+        100.0,
+        &NEUTRAL,
+        dim,
+        &[],
+    );
+    y += 2;
+    let thr = throttle_word(h, false);
+    let mut p = Pen {
+        buf,
+        x,
+        y,
+        end: (x + tw).saturating_sub(thr.as_ref().map_or(0, |(s, _)| w(s) + 1)),
+    };
+    p.add(&format!("{}× ", gpus.len()), t.dim());
+    for g in gpus.iter().take(8) {
+        let st = if g.throttle_tags().is_empty() || dim {
+            ramp_fg(t, NEUTRAL.ramp(g.util as f64), dim)
+        } else {
+            t.level(Level::Warn)
+        };
+        p.add(&glyph::block_for(g.util as f64, 100.0).to_string(), st);
+    }
+    let hot = gpus
+        .iter()
+        .filter_map(|g| g.temp_c)
+        .fold(f32::NAN, f32::max);
+    if !hot.is_nan() {
+        let tl = GPU_TEMP.level(hot as f64);
+        p.add(
+            &format!(" {hot:.0}°"),
+            if tl > Level::Ok && !dim {
+                t.level(tl)
+            } else {
+                t.text()
+            },
+        );
+    }
+    let (pw, pl) = gpus.iter().fold((0.0f32, 0.0f32), |a, g| {
+        (
+            a.0 + g.power_w.unwrap_or(0.0),
+            a.1 + g.power_limit_w.unwrap_or(0.0),
+        )
+    });
+    if pw > 0.0 {
+        let txt = if pl > 0.0 {
+            format!(" {:.0}/{:.0}W", pw, pl)
+        } else {
+            format!(" {pw:.0}W")
+        };
+        p.add(&txt, t.dim());
+    }
+    if let Some((s, l)) = &thr {
+        put_r(buf, x + tw, y, s, if dim { t.dim() } else { t.level(*l) });
+    }
+    y += 1;
+    job_line(buf, app, h, x, y, tw);
+    y += 1;
+    let mut p = Pen {
+        buf,
+        x,
+        y,
+        end: x + tw,
+    };
+    let cpu = h.cpu_pct;
+    p.add("CPU ", t.dim()).add(
+        &cpu.map(|c| format!("{c:.0}%"))
+            .unwrap_or_else(|| "–".into()),
+        value_style(app, h, h.gates.cpu.level, now),
+    );
+    p.add(" MEM ", t.dim()).add(
+        &h.mem_pct()
+            .map(|m| format!("{m:.0}%"))
+            .unwrap_or_else(|| "–".into()),
+        value_style(app, h, h.gates.mem.level, now),
+    );
+    if h.split.iowait >= 1.0 {
+        p.add(" iow ", t.dim()).add(
+            &format!("{:.0}", h.split.iowait),
+            if h.split.iowait >= 10.0 {
+                t.level(Level::Warn)
+            } else {
+                t.text()
+            },
+        );
+    }
+    if let Some(lpc) = h.load_per_core() {
+        put_r(
+            buf,
+            x + tw,
+            y,
+            &format!("{lpc:.2}/c"),
+            ramp_fg(t, LOAD_PER_CORE.ramp(lpc), dim),
+        );
+    }
+    y += 1;
+    net_disk_line(buf, app, h, x, y, tw, dim);
+    y += 1;
+    let last = r.bottom().saturating_sub(1).max(y + 1);
+    if y < last {
+        let mut p = Pen {
+            buf,
+            x,
+            y,
+            end: x + tw,
+        };
+        if let (Some(pc), Some((size, used))) = (h.shm_pct(), h.shm_kb) {
+            p.add("SHM ", t.dim())
+                .add(
+                    &format!("{pc:.0}%"),
+                    if dim { t.dim() } else { t.level(SHM.level(pc)) },
+                )
+                .add(
+                    &format!(" {}/{}G", glyph::gib(used), glyph::gib(size)),
+                    t.faint(),
+                );
+        }
+        if let Some(n) = h.oom_kills {
+            let new = h.oom_new();
+            let (txt, st) = if new > 0 {
+                (
+                    format!("OOM +{new}"),
+                    if dim { t.dim() } else { t.level(Level::Crit) },
+                )
+            } else {
+                (format!("oom {n}"), t.faint())
+            };
+            put_r(buf, x + tw, y, &txt, st);
+        }
+    }
+    meta_line(buf, app, h, fr, x, last, tw);
+}
+
 fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
+    if h.training() {
+        return draw_full_training(buf, app, h, r, now);
+    }
     let t = &app.theme;
     let Some(fr) = h.frame.as_ref() else { return };
     let dim = !live(app, h, now);
@@ -919,6 +1160,13 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         );
         y += 1;
     }
+    net_disk_line(buf, app, h, x, y, tw, dim);
+    let last = r.bottom().saturating_sub(1).max(y + 1);
+    meta_line(buf, app, h, fr, x, last, tw);
+}
+
+fn net_disk_line(buf: &mut Buffer, app: &App, h: &Host, x: u16, y: u16, tw: u16, dim: bool) {
+    let t = &app.theme;
     let mut p = Pen {
         buf,
         x,
@@ -953,7 +1201,18 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
             t.dim(),
         );
     }
-    let last = r.bottom().saturating_sub(1).max(y + 1);
+}
+
+fn meta_line(
+    buf: &mut Buffer,
+    app: &App,
+    h: &Host,
+    fr: &crate::frame::Frame,
+    x: u16,
+    last: u16,
+    tw: u16,
+) {
+    let t = &app.theme;
     let meta = match (&h.version, h.rev) {
         (Some(v), Some(rv)) => format!("rex {} · rev {rv}", glyph::short_version(v)),
         _ => "rex …".into(),
@@ -969,7 +1228,114 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
     put_r(buf, x + tw, last, &right, t.faint());
 }
 
+fn draw_compact_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
+    let t = &app.theme;
+    let dim = !live(app, h, now);
+    let (x, tw) = (r.x, r.width);
+    let util = tween(app, &h.hist.gpu, h, now).or(h.gpu_avg());
+    big(
+        buf,
+        x,
+        r.y,
+        util,
+        if dim { t.dim() } else { t.value() },
+        t.dim(),
+        11,
+    );
+    let rx = x + 11;
+    let rw = tw.saturating_sub(11);
+    let vram = h.vram_pct();
+    let vl = VRAM.level(vram.unwrap_or(0.0));
+    put(buf, rx, r.y, "VRAM", t.dim(), 4);
+    put_r(
+        buf,
+        x + tw,
+        r.y,
+        &vram
+            .map(|m| format!("{m:.0}%"))
+            .unwrap_or_else(|| "–".into()),
+        if dim { t.dim() } else { t.level(vl) },
+    );
+    gauge8(
+        buf,
+        app,
+        rx.saturating_sub(1),
+        r.y + 1,
+        rw.saturating_sub(1),
+        vram.unwrap_or(0.0),
+        &VRAM,
+        dim,
+    );
+    if let Some((s, l)) = throttle_word(h, true) {
+        put_r(
+            buf,
+            x + tw,
+            r.y + 2,
+            &s,
+            if dim { t.dim() } else { t.level(l) },
+        );
+    } else {
+        let mut p = Pen {
+            buf,
+            x: rx,
+            y: r.y + 2,
+            end: x + tw,
+        };
+        for g in h.gpus().iter().take(rw as usize) {
+            p.add(
+                &glyph::block_for(g.util as f64, 100.0).to_string(),
+                ramp_fg(t, NEUTRAL.ramp(g.util as f64), dim),
+            );
+        }
+    }
+    spark(
+        buf,
+        app,
+        x,
+        r.y + 3,
+        &h.hist.gpu.tail(tw as usize),
+        tw,
+        &NEUTRAL,
+        dim,
+    );
+    job_line(buf, app, h, x, r.y + 4, tw);
+    let right = if h.oom_new() > 0 {
+        format!("OOM +{}", h.oom_new())
+    } else {
+        String::new()
+    };
+    let mut p = Pen {
+        buf,
+        x,
+        y: r.y + 5,
+        end: (x + tw).saturating_sub(w(&right) + 1),
+    };
+    p.add("cpu ", t.faint()).add(
+        &h.cpu_pct
+            .map(|c| format!("{c:.0}%"))
+            .unwrap_or_else(|| "–".into()),
+        value_style(app, h, h.gates.cpu.level, now),
+    );
+    p.add(" mem ", t.faint()).add(
+        &h.mem_pct()
+            .map(|m| format!("{m:.0}%"))
+            .unwrap_or_else(|| "–".into()),
+        value_style(app, h, h.gates.mem.level, now),
+    );
+    let st = if h.oom_new() == 0 {
+        t.faint()
+    } else if dim {
+        t.dim()
+    } else {
+        t.level(Level::Crit)
+    };
+    put_r(buf, x + tw, r.y + 5, &right, st);
+}
+
 fn draw_compact(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
+    if h.training() {
+        return draw_compact_training(buf, app, h, r, now);
+    }
     let t = &app.theme;
     let Some(fr) = h.frame.as_ref() else { return };
     let dim = !live(app, h, now);
@@ -2025,11 +2391,15 @@ fn draw_devices(f: &mut Frame, app: &App, h: &Host, r: Rect) {
     let tw = inner.width.saturating_sub(2);
     let mut y = inner.y;
     if !gpus.is_empty() {
+        let gw: u16 = if tw >= 70 { 10 } else { 4 };
         put(
             buf,
             x,
             y,
-            "#  util                vram      temp  pwr",
+            &format!(
+                "#  util{}vram      temp pwr/limit",
+                " ".repeat(gw as usize + 6)
+            ),
             t.dim(),
             tw,
         );
@@ -2046,8 +2416,8 @@ fn draw_devices(f: &mut Frame, app: &App, h: &Host, r: Rect) {
             };
             p.add(&format!("{:<2} ", g.index), t.dim());
             let gx = p.x;
-            gauge8(p.buf, app, gx, y, 10, g.util as f64, &NEUTRAL, false);
-            p.x = gx + 12;
+            gauge8(p.buf, app, gx, y, gw, g.util as f64, &NEUTRAL, false);
+            p.x = gx + gw + 2;
             p.add(&format!("{:>4.0}%", g.util), t.value());
             let vr = if g.mem_total_mib > 0.0 {
                 g.mem_used_mib / g.mem_total_mib
@@ -2069,16 +2439,81 @@ fn draw_devices(f: &mut Frame, app: &App, h: &Host, r: Rect) {
             let tl = GPU_TEMP.level(g.temp_c.unwrap_or(0.0) as f64);
             p.add(
                 &g.temp_c
-                    .map(|c| format!("  {c:>3.0}°C"))
-                    .unwrap_or_else(|| "      –".into()),
+                    .map(|c| format!("  {c:>3.0}°"))
+                    .unwrap_or_else(|| "     –".into()),
                 if tl > Level::Ok { t.level(tl) } else { t.dim() },
             );
-            p.add(
-                &g.power_w
-                    .map(|w| format!("  {w:>3.0}W"))
-                    .unwrap_or_default(),
-                t.faint(),
-            );
+            let pwr = match (g.power_w, g.power_limit_w) {
+                (Some(w), Some(l)) => format!(" {w:>3.0}/{l:.0}W"),
+                (Some(w), None) => format!("  {w:>3.0}W"),
+                _ => String::new(),
+            };
+            p.add(&pwr, t.faint());
+            for tag in g.throttle_tags() {
+                p.add(
+                    &format!(" ▲{tag}"),
+                    t.level(if tag == "pwr" {
+                        Level::Warn
+                    } else {
+                        Level::Crit
+                    }),
+                );
+            }
+            if let (Some(c), Some(m)) = (g.sm_mhz, g.sm_max_mhz) {
+                p.add(&format!("  {c:>4}/{m}MHz"), t.faint());
+            }
+            if let Some(mu) = g.mem_util {
+                p.add(&format!("  bw {mu:>3.0}%"), t.faint());
+            }
+            y += 1;
+        }
+        if !h.jobs.is_empty() && y + 1 < inner.bottom() {
+            put(buf, x, y, "jobs", t.dim(), tw);
+            y += 1;
+            for j in &h.jobs {
+                if y + 1 >= inner.bottom() {
+                    break;
+                }
+                let right = format!("{:.1}G", j.vram_mib / 1024.0);
+                let mut p = Pen {
+                    buf,
+                    x,
+                    y,
+                    end: (x + tw).saturating_sub(w(&right) + 1),
+                };
+                p.add(&format!("{:<6} ", j.gpu_label()), t.text())
+                    .add(&format!("{:<8} ", j.user), t.dim())
+                    .add(&j.cmd, t.value());
+                put_r(buf, x + tw, y, &right, t.text());
+                y += 1;
+            }
+        }
+        if let (Some(pc), Some((size, _))) = (h.shm_pct(), h.shm_kb)
+            && y + 1 < inner.bottom()
+        {
+            let mut p = Pen {
+                buf,
+                x,
+                y,
+                end: x + tw,
+            };
+            p.add("/dev/shm ", t.dim())
+                .add(&format!("{pc:.0}%"), t.level(SHM.level(pc)))
+                .add(&format!(" of {}", glyph::size(size)), t.faint());
+            if let Some(n) = h.oom_kills {
+                p.add("   oom kills ", t.dim()).add(
+                    &if h.oom_new() > 0 {
+                        format!("{n} (+{})", h.oom_new())
+                    } else {
+                        n.to_string()
+                    },
+                    if h.oom_new() > 0 {
+                        t.level(Level::Crit)
+                    } else {
+                        t.text()
+                    },
+                );
+            }
             y += 1;
         }
         y += 1;
@@ -2131,7 +2566,7 @@ fn draw_devices(f: &mut Frame, app: &App, h: &Host, r: Rect) {
             buf,
             x,
             inner.bottom() - 1,
-            "nvidia-smi -lms 2000 coproc · 0 fork/tick",
+            "nvidia-smi -lms 2000 coproc · apps every 30s",
             t.faint(),
             tw,
         );
