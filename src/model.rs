@@ -573,7 +573,7 @@ impl Host {
                 self.hist.tx.push(v);
             }
         }
-        if f.detail {
+        if f.detail || !f.procs.is_empty() {
             self.procs = f.procs.clone();
         }
         if let Some(m) = f.mounts.take() {
@@ -804,6 +804,23 @@ mod tests {
         );
         assert!(!h.training());
         assert_eq!(h.notes[0].text, "job ended train.py · alice");
+    }
+
+    #[test]
+    fn procs_refresh_after_keepalive_clears_echoed_request() {
+        let mut h = Host::new("s2");
+        let t = Instant::now();
+        h.apply(
+            parse("N 1 d\nC 1 0 0 9\nP 1 a 1.0 1.0 10 x\nEND 1").unwrap(),
+            t,
+        );
+        h.apply(
+            parse("N 6 \nC 2 0 0 18\nP 2 b 2.0 1.0 10 y\nEND 6").unwrap(),
+            t,
+        );
+        assert_eq!(h.procs[0].pid, 2);
+        h.apply(parse("N 7 \nC 3 0 0 27\nEND 7").unwrap(), t);
+        assert_eq!(h.procs[0].pid, 2);
     }
 
     #[test]

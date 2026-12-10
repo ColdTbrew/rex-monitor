@@ -110,9 +110,10 @@ pub async fn resolve_hosts(args: &Args) -> Vec<String> {
 
 async fn dump(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let col = Collector::spawn(&resolve_hosts(args).await, args.interval, tx)?;
+    let wanted = resolve_hosts(args).await;
+    let col = Collector::spawn(&wanted, args.interval, tx)?;
     let mut hosts = Vec::new();
-    let mut samples = 0u32;
+    let mut samples: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let stop = terminated();
     tokio::pin!(stop);
     loop {
@@ -142,8 +143,8 @@ async fn dump(args: &Args) -> Result<()> {
                                 "name": j.name(), "user": j.user, "gpus": j.gpus, "vram_mib": j.vram_mib,
                             })).collect::<Vec<_>>(),
                         }));
-                        samples += 1;
-                        if args.count > 0 && samples >= args.count * hosts.len() as u32 { break; }
+                        *samples.entry(h.name.clone()).or_default() += 1;
+                        if args.count > 0 && wanted.iter().all(|w| samples.get(w.as_str()).is_some_and(|&n| n >= args.count)) { break; }
                     } else if let Event::State { host, state, err } = &ev {
                         eprintln!("{host}: {state}{}", err.as_deref().map(|e| format!(" ({e})")).unwrap_or_default());
                     }

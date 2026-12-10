@@ -1950,18 +1950,22 @@ fn draw_zoom(f: &mut Frame, app: &App, h: &Host, area: Rect, now: Instant) {
     if bot_h >= 4 {
         let dev_w = if h.gpus().is_empty() && h.mounts.is_empty() {
             0
+        } else if body.width < 48 + 1 + 24 {
+            body.width
         } else {
             (body.width * 2 / 5).max(48)
         };
-        draw_procs(
-            f,
-            app,
-            h,
-            Rect {
-                width: body.width - if dev_w > 0 { dev_w + 1 } else { 0 },
-                ..bot
-            },
-        );
+        if dev_w < body.width {
+            draw_procs(
+                f,
+                app,
+                h,
+                Rect {
+                    width: body.width - if dev_w > 0 { dev_w + 1 } else { 0 },
+                    ..bot
+                },
+            );
+        }
         if dev_w > 0 {
             draw_devices(
                 f,
