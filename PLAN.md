@@ -953,3 +953,45 @@ rex-monitor/
 | 12 | 원격 Rex 서버의 블록 생성·소멸 비용(재연결이 잦은 경우) | 원격 서버 부하 | 백오프 하한 2 s, 상한 60 s. interval·lease 변경은 요청 줄로 처리해 재생성 없음. Phase 1에서 재연결 폭주 테스트 |
 | 13 | `--timeout`이 연결 수명을 자른다면 장수명 수집기 구조 자체가 흔들림 | 아키텍처 | Phase 1 첫 관문. 수명을 자른다면 큰 T를 쓰고 호출 데드라인은 느린 레인·호스트별 콜백으로 대신한다 |
 | 14 | 원격 재시작 후 복원된 `rex-monitor` 세션이 죽은 블록을 들고 돌아옴 | 세션 누수 | GC 규칙 2의 "모든 블록이 probe이고 `2 × lease` 동안 프레임 변화 없음" 조건. Phase 1에서 s15로 확인(사용자 승인 시) |
+
+---
+
+## 16. 모델 학습 모니터링 (제안, 2026-12-10, 구현 범위는 사용자 확인 후)
+
+사용자는 이 모니터를 주로 ML/DL 학습 중에 쓴다. 그래서 학습에 중요한 지표를 1급으로 올린다. 원칙(원격 설치물 없음, 정상 프레임 fork 0, 사용자 세션 불가침)은 그대로 지킨다.
+
+### 16.1 추가 지표
+
+| 묶음 | 지표 | 수집 방법 | 비용 |
+|---|---|---|---|
+| GPU 상세 | util, **mem 대역폭 util**, VRAM, 온도, **power.draw / power.limit**, **SM 클럭 / 최대 클럭**, **throttle 이유**(thermal, power cap, HW slowdown), 팬 | 기존 `nvidia-smi -lms` coproc의 `--query-gpu` 필드만 늘림 | fork 추가 0 |
+| GPU 작업 | GPU별 프로세스(pid, user, VRAM), 명령줄 | `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory` 15프레임마다 + `/proc/<pid>/cmdline`·`status` builtin read | 약 30초마다 fork 1 |
+| 입력 병목 | 학습 프로세스와 자식(dataloader worker)의 CPU 합, iowait, 디스크 읽기 MB/s | `/proc/<pid>/stat`, `/proc/<pid>/task/*/children`, `/proc/diskstats` builtin read | fork 0 |
+| 메모리 위험 | 호스트 RAM·swap, **`/dev/shm` 사용량**(dataloader 공유 메모리), **OOM kill 카운터** | `/proc/meminfo`, 저주기 `df /dev/shm`, `/proc/vmstat`의 `oom_kill` | fork 0(+30초마다 df에 합침) |
+| 분산 학습 | NIC별 처리량(기존), **InfiniBand 송수신** | `/sys/class/infiniband/*/ports/*/counters/port_{rcv,xmit}_data` builtin read | fork 0 |
+| 학습 진행 (opt-in) | **loss, step/s(it/s), step/총 step, ETA**, lr | 사용자가 지정한 로그 파일을 probe가 `exec 5<log`로 한 번 열고 매 프레임 `read -t 0 -u 5`로 새 줄만 읽음(파일 오프셋 유지, `tail` fork 없음). tqdm 진행줄과 `loss=0.123` 같은 key=value 패턴을 TUI에서 파싱 | fork 0 |
+
+### 16.2 와이어 포맷 추가안
+- `G`에 필드 추가: `index,util,mem_util,mem_used,mem_total,temp,power,power_limit,sm_clk,sm_max,throttle_hex,fan age_s` (80칸 미만 유지).
+- `GP gpu_index pid user vram_mib` + `GC pid cmd(≤30자)`: GPU 작업.
+- `IO read_kBps write_kBps iowait`(TUI 델타용 누적값으로 출력), `SHM size used`, `OOM count`, `IB name rx tx`.
+- `TR path_id raw_line(≤60자)`: 로그에서 새로 읽은 줄 중 패턴에 맞는 마지막 줄만. 해석은 TUI.
+
+### 16.3 화면
+- GPU 호스트에서 학습 프로세스가 보이면 카드가 **Training 모드**로 바뀐다: 큰 숫자를 CPU/MEM 대신 **GPU util / VRAM**으로, 아래 줄에 GPU별 미니 게이지와 throttle 표식, 작업명·user·사용 GPU.
+- 새 **RUNS** 패널: 작업별 step/s 스파크라인, loss 스파크라인(로그 opt-in 시), 진행률 바와 ETA.
+- 드릴다운에 GPU 탭 강화: GPU별 util·mem_util·power/limit·클럭·온도 히스토리, 그 GPU를 쓰는 프로세스.
+
+### 16.4 학습 알림 (히스테리시스 규칙은 §10.6과 같음)
+- **GPU 굶주림:** 학습 프로세스가 있는데 GPU util < 30%가 30초 이상, 동시에 iowait 높거나 dataloader CPU 포화면 "input-bound" 배지.
+- **멈춘 학습:** GPU util이 0%로 떨어지고 step 로그가 2분 이상 안 오름.
+- **VRAM 95% 이상**, **thermal/power throttle 발생**, **OOM kill 증가**, **`/dev/shm` 90% 이상**.
+- 로그 opt-in 시: **loss NaN/inf**, **step/s 30% 이상 하락**.
+
+### 16.5 설정
+`config.toml`의 `[hosts.<label>.training]`에 `logs = ["~/runs/exp1/train.log"]`, `patterns = { loss = "loss[=: ]+([0-9.eE+-]+)" }` 같은 opt-in 항목. 기본값은 tqdm 진행줄과 `loss`, `lr`, `step` key=value 자동 인식.
+
+### 16.6 단계
+- **T1 (작고 안전):** GPU 상세 필드, throttle, GPU 작업 매핑, OOM·`/dev/shm`, Training 모드 카드.
+- **T2:** 입력 병목 휴리스틱(프로세스 트리 CPU, diskstats), InfiniBand, 학습 알림.
+- **T3:** 로그 tail 기반 loss·step/s·ETA와 RUNS 패널.
