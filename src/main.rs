@@ -136,6 +136,11 @@ async fn dump(args: &Args) -> Result<()> {
                             "load1": h.frame.as_ref().map(|f| f.load[0]),
                             "rx_bps": h.rx_bps, "tx_bps": h.tx_bps, "gpu": h.gpu_avg(),
                             "disk_max": h.disk_max().map(|m| (m.path.clone(), 100.0 * m.used_kb as f64 / m.size_kb as f64)),
+                            "vram": h.vram_pct(), "shm": h.shm_pct(), "oom_kills": h.oom_kills,
+                            "throttle": h.throttled(),
+                            "jobs": h.jobs.iter().map(|j| serde_json::json!({
+                                "name": j.name(), "user": j.user, "gpus": j.gpus, "vram_mib": j.vram_mib,
+                            })).collect::<Vec<_>>(),
                         }));
                         samples += 1;
                         if args.count > 0 && samples >= args.count * hosts.len() as u32 { break; }

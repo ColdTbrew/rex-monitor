@@ -972,10 +972,13 @@ rex-monitor/
 | 학습 진행 (자동 감지만) | **loss, step/s(it/s), step/총 step, ETA**, lr | 설정 없음. GPU 작업 프로세스의 `/proc/<pid>/fd/1`·`fd/2`가 일반 파일이면(nohup, `> train.log`) 그 파일을, 아니면 그 프로세스가 쓰기로 연 `*.log`/`*.txt`와 `cwd`의 `wandb/latest-run/files/output.log`를 후보로 삼는다. probe가 `exec 5<파일`로 한 번 열고 매 프레임 `read -t 0 -u 5`로 새 줄만 읽는다(`tail` fork 없음). tqdm 진행줄과 `loss=0.123` 같은 key=value는 TUI가 파싱한다. 출력이 터미널(pty)뿐이면 사용자 세션을 읽지 않는다는 원칙(§4.5) 때문에 이 지표는 비워 두고 T1·T2 지표만 보여 준다 | fork 0 |
 
 ### 16.2 와이어 포맷 추가안
-- `G`에 필드 추가: `index,util,mem_util,mem_used,mem_total,temp,power,power_limit,sm_clk,sm_max,throttle_hex,fan age_s` (80칸 미만 유지).
-- `GP gpu_index pid user vram_mib` + `GC pid cmd(≤30자)`: GPU 작업.
-- `IO read_kBps write_kBps iowait`(TUI 델타용 누적값으로 출력), `SHM size used`, `OOM count`, `IB name rx tx`.
-- `TR path_id raw_line(≤60자)`: 로그에서 새로 읽은 줄 중 패턴에 맞는 마지막 줄만. 해석은 TUI.
+- **T1 구현 (2026-12-10):**
+  - `G`: 기존 6필드 뒤에 `mem_util,power_limit,sm_clk,sm_max,throttle_hex,fan`을 덧붙인다(옛 파서와 호환). throttle은 앞 0을 줄여 `0x0004`처럼 보낸다. 시작할 때 `clocks_event_reasons.active`, 안 되면 `clocks_throttle_reasons.active`로 1회 시험 조회하고, 둘 다 실패하면 기존 6필드만 쓴다(필드 하나가 틀리면 nvidia-smi 전체가 실패하므로).
+  - `GP -` 다음에 `GP gpu_index pid vram_mib user cmd(≤36자)`: 15프레임마다(드릴다운 중 5프레임마다) `nvidia-smi --query-compute-apps` 1회. `GP -`만 오면 작업 없음. uuid→index는 시작 때 GI 조회에서, uid→이름은 `/etc/passwd`를 builtin read로 1회 읽어 만든다. cmd는 python 인터프리터와 옵션을 떼고 스크립트 basename부터 보낸다. 최대 16줄.
+  - `SHM size_kb used_kb`: 같은 `df -lkPT` 한 번에서 tmpfs 중 `/dev/shm`만 뽑는다(fork 추가 0).
+  - `OOM count`: 매 프레임 `/proc/vmstat`의 `oom_kill`(builtin read).
+- 남은 안: `IO read_kBps write_kBps iowait`, `IB name rx tx`(T2), `TR path_id raw_line(≤60자)`(T3).
+- TUI는 `(user, cmd)`가 같은 GPU 프로세스를 한 작업으로 묶는다(DDP rank들). 작업이 있으면 카드가 Training 모드가 되고, 작업 시작·종료와 OOM 증가는 이벤트 줄에 남는다.
 
 ### 16.3 화면
 - GPU 호스트에서 학습 프로세스가 보이면 카드가 **Training 모드**로 바뀐다: 큰 숫자를 CPU/MEM 대신 **GPU util / VRAM**으로, 아래 줄에 GPU별 미니 게이지와 throttle 표식, 작업명·user·사용 GPU.
@@ -992,6 +995,6 @@ rex-monitor/
 학습할 때 따로 설정하는 일은 없어야 한다. 학습 프로세스는 `nvidia-smi --query-compute-apps`로 자동으로 찾고, 진행 지표도 위의 자동 감지로만 얻는다. 자동으로 못 찾으면 그 칸은 비워 두고 설정을 요구하지 않는다. `config.toml`은 임계치 조정 같은 선택 사항으로만 남긴다.
 
 ### 16.6 단계
-- **T1 (작고 안전):** GPU 상세 필드, throttle, GPU 작업 매핑, OOM·`/dev/shm`, Training 모드 카드.
+- **T1 (작고 안전, 구현 2026-12-10, 실호스트 검증 전):** GPU 상세 필드, throttle, GPU 작업 매핑, OOM·`/dev/shm`, Training 모드 카드.
 - **T2:** 입력 병목 휴리스틱(프로세스 트리 CPU, diskstats), InfiniBand, 학습 알림.
 - **T3:** 자동 감지된 로그에서 loss·step/s·ETA와 RUNS 패널(감지되는 경우에만 표시).

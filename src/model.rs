@@ -1,4 +1,4 @@
-use crate::frame::{CpuTimes, Frame, Gpu, Iface, Mount, Proc};
+use crate::frame::{CpuTimes, Frame, Gpu, GpuProc, Iface, Mount, Proc};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -199,6 +199,85 @@ pub struct Alert {
     pub threshold: f64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub user: String,
+    pub cmd: String,
+    pub gpus: Vec<u32>,
+    pub pids: usize,
+    pub vram_mib: f64,
+}
+
+impl Job {
+    pub fn name(&self) -> &str {
+        let mut it = self.cmd.split_whitespace();
+        match it.next() {
+            Some("-m") => it.next().unwrap_or("?"),
+            Some(n) => n,
+            None => "?",
+        }
+    }
+
+    pub fn gpu_label(&self) -> String {
+        let g = &self.gpus;
+        match g.as_slice() {
+            [] => "g?".into(),
+            [one] => format!("g{one}"),
+            _ if g.windows(2).all(|w| w[1] == w[0] + 1) => {
+                format!("g{}-{}", g[0], g[g.len() - 1])
+            }
+            _ => format!(
+                "g{}",
+                g.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+            ),
+        }
+    }
+}
+
+pub fn jobs(procs: &[GpuProc]) -> Vec<Job> {
+    let mut out: Vec<Job> = Vec::new();
+    for p in procs {
+        let i = match out.iter().position(|j| j.user == p.user && j.cmd == p.cmd) {
+            Some(i) => i,
+            None => {
+                out.push(Job {
+                    user: p.user.clone(),
+                    cmd: p.cmd.clone(),
+                    gpus: Vec::new(),
+                    pids: 0,
+                    vram_mib: 0.0,
+                });
+                out.len() - 1
+            }
+        };
+        let j = &mut out[i];
+        if let Some(g) = p.gpu
+            && !j.gpus.contains(&g)
+        {
+            j.gpus.push(g);
+        }
+        j.pids += 1;
+        j.vram_mib += p.vram_mib.unwrap_or(0.0);
+    }
+    for j in &mut out {
+        j.gpus.sort_unstable();
+    }
+    out.sort_by(|a, b| {
+        b.gpus
+            .len()
+            .cmp(&a.gpus.len())
+            .then(b.vram_mib.total_cmp(&a.vram_mib))
+    });
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub level: Option<Level>,
+    pub glyph: char,
+    pub text: String,
+}
+
 #[derive(Debug)]
 pub struct Host {
     pub name: String,
@@ -216,6 +295,11 @@ pub struct Host {
     pub tx_bps: Option<f64>,
     pub mounts: Vec<Mount>,
     pub procs: Vec<Proc>,
+    pub jobs: Vec<Job>,
+    pub shm_kb: Option<(u64, u64)>,
+    pub oom_kills: Option<u64>,
+    pub oom_start: Option<u64>,
+    pub notes: Vec<Note>,
     pub hist: History,
     pub gates: Gates,
     pub level_since: Instant,
@@ -288,6 +372,11 @@ impl Host {
             tx_bps: None,
             mounts: Vec::new(),
             procs: Vec::new(),
+            jobs: Vec::new(),
+            shm_kb: None,
+            oom_kills: None,
+            oom_start: None,
+            notes: Vec::new(),
             hist: History::default(),
             gates: Gates::default(),
             level_since: now,
@@ -348,6 +437,78 @@ impl Host {
         (!g.is_empty()).then(|| g.iter().map(|g| g.util as f64).sum::<f64>() / g.len() as f64)
     }
 
+    pub fn training(&self) -> bool {
+        !self.jobs.is_empty() && !self.gpus().is_empty()
+    }
+
+    pub fn vram_pct(&self) -> Option<f64> {
+        let (u, t) = self.gpus().iter().fold((0.0, 0.0), |a, g| {
+            (a.0 + g.mem_used_mib, a.1 + g.mem_total_mib)
+        });
+        (t > 0.0).then(|| 100.0 * u / t)
+    }
+
+    pub fn shm_pct(&self) -> Option<f64> {
+        let (size, used) = self.shm_kb?;
+        (size > 0).then(|| 100.0 * used as f64 / size as f64)
+    }
+
+    pub fn oom_new(&self) -> u64 {
+        match (self.oom_kills, self.oom_start) {
+            (Some(n), Some(s)) => n.saturating_sub(s),
+            _ => 0,
+        }
+    }
+
+    pub fn throttled(&self) -> Vec<(u32, Vec<&'static str>)> {
+        self.gpus()
+            .iter()
+            .map(|g| (g.index, g.throttle_tags()))
+            .filter(|(_, t)| !t.is_empty())
+            .collect()
+    }
+
+    fn track_gpu_work(&mut self, f: &mut Frame) {
+        if let Some(p) = f.gpu_procs.take() {
+            let new = jobs(&p);
+            for j in &new {
+                if !self.jobs.iter().any(|o| o.user == j.user && o.cmd == j.cmd) {
+                    self.notes.push(Note {
+                        level: None,
+                        glyph: '▸',
+                        text: format!("job {} · {} · {}", j.name(), j.user, j.gpu_label()),
+                    });
+                }
+            }
+            for o in &self.jobs {
+                if !new.iter().any(|j| j.user == o.user && j.cmd == o.cmd) {
+                    self.notes.push(Note {
+                        level: None,
+                        glyph: '◦',
+                        text: format!("job ended {} · {}", o.name(), o.user),
+                    });
+                }
+            }
+            self.jobs = new;
+        }
+        if let Some(s) = f.shm_kb {
+            self.shm_kb = Some(s);
+        }
+        if let Some(n) = f.oom_kills {
+            if let Some(prev) = self.oom_kills
+                && n > prev
+            {
+                self.notes.push(Note {
+                    level: Some(Level::Crit),
+                    glyph: '■',
+                    text: format!("OOM kill +{} (total {n})", n - prev),
+                });
+            }
+            self.oom_kills = Some(n);
+            self.oom_start.get_or_insert(n);
+        }
+    }
+
     pub fn disk_max(&self) -> Option<&Mount> {
         self.mounts.iter().filter(|m| m.size_kb > 0).max_by(|a, b| {
             let pa = a.used_kb as f64 / a.size_kb as f64;
@@ -375,6 +536,8 @@ impl Host {
             self.rx_bps = None;
             self.tx_bps = None;
             self.core_pct.clear();
+            self.oom_kills = None;
+            self.oom_start = None;
         }
         if let Some(p) = &self.frame {
             let secs = f.uptime_s - p.uptime_s;
@@ -416,6 +579,7 @@ impl Host {
         if let Some(m) = f.mounts.take() {
             self.mounts = m;
         }
+        self.track_gpu_work(&mut f);
         if f.cores.is_empty() {
             if let Some(p) = &mut self.frame {
                 f.cores = std::mem::take(&mut p.cores);
@@ -571,6 +735,75 @@ mod tests {
         assert!(!h.accept(Some("b1"), 3));
         assert!(h.accept(Some("b1"), 4));
         assert!(h.accept(Some("b2"), 0));
+    }
+
+    #[test]
+    fn jobs_group_ranks_and_label_gpus() {
+        let p = |gpu: u32, pid: u32, user: &str, cmd: &str| GpuProc {
+            gpu: Some(gpu),
+            pid,
+            vram_mib: Some(1000.0),
+            user: user.into(),
+            cmd: cmd.into(),
+        };
+        let j = jobs(&[
+            p(1, 11, "bob", "eval.py"),
+            p(0, 1, "alice", "train.py --cfg a"),
+            p(1, 2, "alice", "train.py --cfg a"),
+            p(3, 3, "alice", "train.py --cfg a"),
+            p(2, 4, "alice", "train.py --cfg a"),
+        ]);
+        assert_eq!(j.len(), 2);
+        assert_eq!(j[0].name(), "train.py");
+        assert_eq!(j[0].gpu_label(), "g0-3");
+        assert_eq!(j[0].pids, 4);
+        assert_eq!(j[1].gpu_label(), "g1");
+        let gap = Job {
+            gpus: vec![0, 2],
+            ..j[1].clone()
+        };
+        assert_eq!(gap.gpu_label(), "g0,2");
+        let m = Job {
+            cmd: "-m torch.distributed.run x.py".into(),
+            ..j[1].clone()
+        };
+        assert_eq!(m.name(), "torch.distributed.run");
+    }
+
+    #[test]
+    fn training_mode_job_events_and_oom() {
+        let mut h = Host::new("s2");
+        let t = Instant::now();
+        h.apply(
+            parse("N 0 \nC 1 0 0 9\nU 1.0\nOOM 2\nSHM 1000 500\nGP -\nG 0,90,40000,80000 0\nEND 0")
+                .unwrap(),
+            t,
+        );
+        assert!(!h.training());
+        assert!(h.notes.is_empty(), "first OOM reading is only a baseline");
+        h.apply(
+            parse("N 1 \nC 2 0 0 18\nU 3.0\nOOM 3\nGP -\nGP 0 7 40000 alice train.py\nG 0,90,40000,80000 0\nEND 1").unwrap(),
+            t,
+        );
+        assert!(h.training());
+        assert_eq!(h.vram_pct(), Some(50.0));
+        assert_eq!(h.shm_pct(), Some(50.0));
+        let texts: Vec<_> = h.notes.drain(..).map(|n| n.text).collect();
+        assert_eq!(
+            texts,
+            ["job train.py · alice · g0", "OOM kill +1 (total 3)"]
+        );
+        h.apply(
+            parse("N 2 \nC 3 0 0 27\nU 5.0\nOOM 3\nG 0,90,40000,80000 0\nEND 2").unwrap(),
+            t,
+        );
+        assert!(h.training(), "frames without GP keep the last job list");
+        h.apply(
+            parse("N 3 \nC 4 0 0 36\nU 7.0\nGP -\nG 0,0,0,80000 0\nEND 3").unwrap(),
+            t,
+        );
+        assert!(!h.training());
+        assert_eq!(h.notes[0].text, "job ended train.py · alice");
     }
 
     #[test]
