@@ -712,7 +712,8 @@ fn log_line(buf: &mut Buffer, app: &App, l: &super::LogLine, x: u16, y: u16, end
     let clock = app.clock(l.at);
     let mut p = Pen { buf, x, y, end };
     p.add(if short { &clock[..5] } else { &clock }, t.faint()).add(" ", t.text()).add(&l.glyph.to_string(), st);
-    p.add(&format!(" {:<5}", l.host), t.text()).add(&l.text, t.dim());
+    let hw = app.hosts.iter().map(|h| w(&h.name)).max().unwrap_or(4).max(4) as usize;
+    p.add(&format!(" {:<hw$} ", l.host), t.text()).add(&l.text, t.dim());
 }
 
 fn draw_events(f: &mut Frame, app: &App, area: Rect) {
