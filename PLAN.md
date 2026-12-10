@@ -70,7 +70,7 @@ Rex(Superlogical)는 로컬 UI 클라이언트(`libghostty` 기반)와 로컬·�
 | `session.create {label}` → `{session_id}` | 수집 전용 세션 생성 | 라벨은 정확히 `rex-monitor` |
 | `session.attach {session_id}` | 같은 연결에서 세션 범위 호출 허용 | 빠뜨리면 `409 conflict: stream is not attached to session` |
 | `session.new_block {session_id, flavor:"com.superlogical.terminal.shell", label, options:{shell:"none", command:[...]}}` | **숨김 블록**(어떤 창에도 표시되지 않음)에서 probe 실행 | |
-| `block.event {…, event:{type:"paste", payload:{text:"\n"}}}` | probe에 keepalive·요청 1줄 전달 | 검증된 것은 `"\n"`이 `read` 1회를 풀어 준다는 것뿐이다. 요청 본문(`d`, `L…`)의 무결성은 미검증 |
+| `block.event {…, event:{type:"paste", payload:{text:"\n"}}}` | probe에 keepalive·요청 1줄 전달 | `"\n"`이 `read` 1회를 풀어 준다. 요청 본문 `d L6 T2`도 그대로 도착한다(2026-12-10 맥북, rev 37 3대, probe의 `N` 줄 echo로 확인) |
 | `block.method {…, method:"format", args:{format:"text"}}` → `{content}` | 화면 텍스트 읽기 | `unwrap`/`trim` 인자는 미검증(§4.6) |
 | `session.describe_block` | 블록 생존 확인 | lease 만료 후 `null` |
 | `session.destroy` | 정리 | |
@@ -79,10 +79,10 @@ Rex(Superlogical)는 로컬 UI 클라이언트(`libghostty` 기반)와 로컬·�
 
 | API | 용도 | 확인할 것 |
 |---|---|---|
-| `session.list` | GC | 응답 필드 이름, 라벨·블록 수 포함 여부 |
-| `session.list_blocks` | GC | attach 필요 여부, 다른 연결의 attach를 깨는지 |
-| `server.version` | 카드 footer, OS·rev 판별 | `api_revision`·플랫폼 필드 이름 |
-| 한 연결에서 여러 세션 attach | GC | 다른 세션에 attach하면 자기 세션 attach가 풀리는지 |
+| `session.list` | GC | **rev 37 확인:** `{sessions:[{session_id,label}]}`. 블록 수는 없다 |
+| `session.list_blocks` | GC | **rev 37 확인:** attach가 필요하다(없으면 409 `stream is not attached`). 응답은 `{blocks:[{block_id,label,flavor,owner,placement,…}]}`이고, 비면 배열이 아닌 `{blocks:{}}`가 온다 |
+| `server.version` | 카드 footer, OS·rev 판별 | **rev 37 확인:** `{rex_version, platform:"linux_amd64", commit, built_at, dirty, api_revision}` |
+| 한 연결에서 여러 세션 attach | GC | **rev 37 확인:** 한 연결에서 다른 세션에 attach해도 기존 세션의 `block.method`·`new_block`은 계속 동작한다. 다른 인스턴스 연결에 대한 영향은 미확인 |
 | 로컬 `session.new_layer {bounds, focus}`, `session.new_window`, 키바인딩 문법, `rex config check/reload` | 플러그인(§3.3) | 레이어 블록이 어느 서버에서 도는지 |
 
 사용하지 않기로 한 것: `rex capture`(CLI 프로세스 비용, §3.2), `rex block stream`(CLI 1.0.1에서 `not implemented`), `data.connect`(WebSocket 프로토콜 재구현, §3.2).
@@ -368,9 +368,9 @@ stateDiagram-v2
 ### 8.2 목표 (구현 후 실측으로 확인)
 | 항목 | 목표 | 측정 방법 |
 |---|---|---|
-| TUI RSS | < 15 MB (release) | `ps -o rss` |
-| TUI CPU | 60초 평균 < 0.5% (1코어 기준, 3대, 120×35) | `ps -o time` 차이 |
-| lease 수집기 RSS/CPU | ≤ 50 MB, 평균 < 0.5% | **미측정**(틱당 RPC 최대 2개 + ctl 읽기, 3대): Phase 1 |
+| TUI RSS | < 15 MB (release) | `ps -o rss`. **실측(2026-12-10 맥북, 3대):** 약 3.5–4 MB |
+| TUI CPU | 60초 평균 < 0.5% (1코어 기준, 3대, 120×35) | `ps -o time` 차이. **실측:** 61초에 0.33 s, 약 0.54%(Rex 블록 기본 크기, 목표 약간 초과) |
+| lease 수집기 RSS/CPU | ≤ 50 MB, 평균 < 0.5% | **실측(2026-12-10 맥북, 2ee8364 pull 루프, 3대, 2 s):** RSS 약 45–46 MB, 61초에 CPU 0.20 s(약 0.33%) |
 | 원격 probe CPU/프레임 | Linux ≤ 2 ms, fork 0회 (df/ps 프레임 제외) | **미측정**: Phase 1에서 `/proc/<pid>/stat` utime 차이와 fork 수(§6.1)로 측정 |
 | 원격 RSS | bash 약 4 MB + (GPU 호스트) nvidia-smi 약 22 MB | Phase 1 |
 | 네트워크 | 호스트당 틱마다 `format` 1개 + `max(1, ⌊lease / (2 × interval)⌋)`틱마다 keepalive paste 1개(기본값에서는 매 틱, 즉 RPC 2개). 프레임 텍스트는 약 0.4–1 KB(GPU 4장 포함) → **추정** 호스트당 약 0.5 KB/s | **미측정**: Phase 1 |
@@ -841,14 +841,14 @@ rex-monitor/
 
 ### Phase 1 — 수집 경로 완성 (`--dump`로 검증)
 **관문(구현보다 먼저):**
-- [ ] 장수명 연결: `rex.server(h)` 연결이 60초 이상(기본 `--timeout` 10 s 초과) 유지되는지. `--timeout`이 연결 수명을 자르는지 접속·요청 시간만 자르는지 확인하고 T 값을 정한다(§4.1). `--for` 생략 시 동작도 확인(§4.4)
+- [ ] 장수명 연결(부분 확인: 2026-12-10 맥북에서 `--for`·`--timeout` 없이 `rex do` 한 연결이 3대 수집을 68초 유지, `--timeout` 의미와 T 값은 미정): `rex.server(h)` 연결이 60초 이상(기본 `--timeout` 10 s 초과) 유지되는지. `--timeout`이 연결 수명을 자르는지 접속·요청 시간만 자르는지 확인하고 T 값을 정한다(§4.1). `--for` 생략 시 동작도 확인(§4.4)
 - [ ] 도달 불가 호스트에 대한 `call` 블로킹 시간과, 그동안 다른 호스트의 lease가 유지되는지. `rex.every` 콜백·코루틴이 동시에 도는지
 
 **미검증 API·동작 확인(rev 19와 37 모두):**
-- [ ] `session.list`, `session.list_blocks`, `server.version`의 응답 필드 이름(api revision, 플랫폼)
+- [x] `session.list`, `session.list_blocks`, `server.version`의 응답 필드 이름(api revision, 플랫폼). rev 37만 확인(3대 모두 rev 37로 업그레이드되어 rev 19 대상 없음), §2.3
 - [ ] 한 연결에서 여러 세션에 attach할 때 기존 attach 유지 여부, 다른 인스턴스 연결에 대한 영향(§4.5 규칙 3)
-- [ ] `format`의 `unwrap`/`trim` 인자(거부 시 폴백, §4.6), 6줄보다 긴 드릴다운 프레임(s15)
-- [ ] paste 요청 본문 무결성: probe가 `N <n> <req>`로 되돌려 주는 값으로 `d L6 T2` 등이 그대로 오는지(bracketed paste·echo 없음)
+- [x] `format`의 `unwrap`/`trim` 인자(거부 시 폴백, §4.6), 6줄보다 긴 드릴다운 프레임(s15). rev 37에서 인자 수용, 드릴다운 프레임 66–74줄(약 3.2–3.8 KB)이 `END`까지 온전히 옴(s15·s2·s6)
+- [x] paste 요청 본문 무결성(rev 37 3대 확인): probe가 `N <n> <req>`로 되돌려 주는 값으로 `d L6 T2` 등이 그대로 오는지(bracketed paste·echo 없음)
 - [ ] self-clocked 루프(§4.2): interval 프레임, keepalive 없는 lease 만료, EOF 처리. 실패하면 검증된 pull 루프로 폴백
 - [ ] `session.destroy` 시 probe·nvidia-smi 종료(trap `HUP`), E2E "pause 직후 nvidia-smi 잔존 0"
 - [ ] bash 부재 감지(첫 프레임 전 블록 소멸 2회)의 실제 모습
