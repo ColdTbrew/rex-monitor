@@ -441,7 +441,7 @@ fn on_collector_event(app: &mut App, ev: Event) {
                 format!("rex {} · rev {}", version.as_deref().map(glyph::short_version).unwrap_or_default(), rev.map(|r| r.to_string()).unwrap_or_default()),
             );
         }
-        Event::Frame { host, body } => {
+        Event::Frame { host, block, body, .. } => {
             let host = host.clone();
             if let Some(f) = crate::frame::parse(body) {
                 let i = match app.hosts.iter().position(|h| h.name == host) {
@@ -451,6 +451,9 @@ fn on_collector_event(app: &mut App, ev: Event) {
                         app.hosts.len() - 1
                     }
                 };
+                if !app.hosts[i].accept(block.as_deref(), f.seq) {
+                    return;
+                }
                 let alerts = app.hosts[i].apply(f, now);
                 app.on_alerts(&host, alerts);
                 app.last_tick = Some(SystemTime::now());
@@ -464,7 +467,7 @@ fn on_collector_event(app: &mut App, ev: Event) {
 
 pub async fn run(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let collector = Collector::spawn(&args.hosts, args.interval, tx)?;
+    let collector = Collector::spawn(&crate::resolve_hosts(args).await, args.interval, tx)?;
     let (ktx, mut krx) = mpsc::unbounded_channel();
     spawn_input(ktx);
 
@@ -495,7 +498,15 @@ pub async fn run(args: &Args) -> Result<()> {
         tokio::select! {
             ev = rx.recv() => match ev {
                 Some(Event::Fatal { err }) => { fatal = Some(err); break; }
-                Some(Event::Exited(msg)) => { fatal = Some(msg); break; }
+                Some(Event::Exited(msg)) => {
+                    app.notify(format!("collector restarting: {msg}"));
+                    dirty = true;
+                }
+                Some(Event::Tick { .. }) => {
+                    collector.beat();
+                    app.last_tick = Some(SystemTime::now());
+                    dirty = true;
+                }
                 Some(ev) => {
                     let keep = app.selected_host().map(|h| h.name.clone());
                     on_collector_event(&mut app, ev);
@@ -541,7 +552,7 @@ pub async fn run(args: &Args) -> Result<()> {
         }
     }
     ratatui::restore();
-    collector.shutdown(args.interval).await;
+    collector.shutdown().await;
     if let Some(err) = fatal {
         anyhow::bail!("collector: {err}");
     }

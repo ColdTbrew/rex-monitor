@@ -859,11 +859,17 @@ rex-monitor/
 - [ ] 로컬 플러그인 API(§2.3, §3.3): `session.new_layer`/`new_window`, 포커스가 원격 세션일 때 레이어 블록이 어느 서버에서 도는지, 키바인딩 문법, `rex config check/reload`, `open_shell`로 원격에 새 세션+창 열기
 
 **구현:**
-- [ ] `lua/collector.lua`: 세션/블록 수명주기, self-clocked 읽기 + keepalive, `(block_id, N)` 중복 제거, 빠른 시작, 호출 데드라인·느린 레인, §7.2 오류 매핑(409 1회 재attach, 걸린 probe 재생성), GC(§4.5 규칙 2–3), 백오프, pause 시 poke 중단 + destroy, ctl(nonce, heartbeat, EPIPE) 종료, `tick` 이벤트
-- [ ] `probe/linux.sh`: §4.2 골격(`trap … EXIT` + `trap exit HUP TERM INT`, `exec 2>/dev/null`, 요청 줄 파싱, eval coproc), fork 금지 구문 준수, `timeout` 감싼 `df -lkP`·`ps`, 인터페이스별 NET, `GI`/`G` age, 문자열 치환, 80칸 미만 줄
-- [ ] `src/collector.rs`: 내용 해시 자산 설치, spawn, ctl 쓰기·정리, 수집기 재시작 백오프
-- [ ] `src/discovery.rs`: `rex hosts list --json`
-- [ ] `src/frame.rs`: 와이어 포맷 파서(고정 태그, N/END 일치) + 실측 픽스처
+- [x] (코드 완료, 실측 전) `lua/collector.lua`: 세션/블록 수명주기, self-clocked 읽기 + keepalive, `(block_id, N)` 중복 제거, 빠른 시작, 호출 데드라인·느린 레인, §7.2 오류 매핑(409 1회 재attach, 걸린 probe 재생성), GC(§4.5 규칙 2–3), 백오프, pause 시 poke 중단 + destroy, ctl(nonce, heartbeat, EPIPE) 종료, `tick` 이벤트
+- [x] (코드 완료, 실측 전) `probe/linux.sh`: §4.2 골격(`trap … EXIT` + `trap exit HUP TERM INT`, `exec 2>/dev/null`, 요청 줄 파싱, eval coproc), fork 금지 구문 준수, `timeout` 감싼 `df -lkP`·`ps`, 인터페이스별 NET, `GI`/`G` age, 문자열 치환, 80칸 미만 줄
+- [x] (코드 완료, 실측 전) `src/collector.rs`: 내용 해시 자산 설치, spawn, ctl 쓰기·정리, 수집기 재시작 백오프
+- [x] `src/discovery.rs`: `rex hosts list --json`
+- [x] `src/frame.rs`: 와이어 포맷 파서(고정 태그, N/END 일치). 픽스처는 로컬 bash로 돌린 실제 probe 출력 + 손으로 만든 s2 프레임이다. s15·s2·s6 실측 프레임 픽스처는 아직 없다
+
+**클라우드 구현 메모 (2026-12-10, rex 없이 검증):**
+- `cargo test`에 가짜 Rex 서버 위에서 `collector.lua`를 돌리는 시나리오 8개가 들어 있다(`tests/collector_harness.lua`, lua5.1 필요): 프레임·틱, 죽은 호스트 격리, pause 시 세션 0개, heartbeat 정지 시 종료와 정리, nonce 불일치, GC 두 번 스캔 규칙(사용자 세션·외부 블록 세션·살아 있는 probe 세션 보존), 걸린 probe 재생성, 드릴다운 `d`/`n` 요청.
+- `tests/fake-bin/rex`로 `PATH`를 바꾸면 `rex-monitor --dump`를 실제 FIFO·ctl·heartbeat 경로로 끝까지 돌릴 수 있다. TUI `kill -9` 후 수집기가 EPIPE로 1초 안에 종료, 수집기 `kill -9` 후 TUI가 재시작하는 것까지 확인했다.
+- 실측에서 확인할 가정: `rex.sleep`의 소수 초 지원(빠른 시작 0.3 s/1.0 s), `session.list`·`list_blocks`·`server.version` 필드 이름(코드는 `sessions`/`blocks`/`session_id`/`block_id`/`label`/`api_revision`/`rex_version`과 몇 가지 대안을 받는다), `rtt_ms`는 Rex Lua에서 벽시계 ms를 얻는 방법을 확인할 때까지 비워 둔다.
+- 줄 길이 제한 때문에 `K`는 코어당 `idx total idle_all` 세 값으로 줄였고(한 줄에 3코어), `P`의 args는 30자로 자른다. `D`의 마운트 경로 공백은 `\040`으로 쓴다. `GI`의 이름 공백은 `_`로 쓴다.
 
 **측정 → §8.2 갱신:** 원격 probe CPU·fork 수/프레임, 원격 RSS, 프레임 크기와 네트워크량, lease 수집기 RSS/CPU(3대, 틱당 RPC 최대 2개 + ctl 읽기), p99 틱 시간(→ lease 식).
 

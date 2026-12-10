@@ -1,4 +1,5 @@
 mod collector;
+mod discovery;
 mod frame;
 mod model;
 mod ui;
@@ -57,9 +58,12 @@ pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<us
             hosts[i].rev = *rev;
             Some(i)
         }
-        Event::Frame { host, body } => {
+        Event::Frame { host, block, body, .. } => {
             let f = frame::parse(body)?;
             let i = find(hosts, host);
+            if !hosts[i].accept(block.as_deref(), f.seq) {
+                return None;
+            }
             hosts[i].apply(f, now);
             Some(i)
         }
@@ -78,9 +82,22 @@ pub async fn terminated() {
     }
 }
 
+pub async fn resolve_hosts(args: &Args) -> Vec<String> {
+    if !args.hosts.is_empty() {
+        return args.hosts.clone();
+    }
+    match discovery::discover().await {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("rex-monitor: {e:#}; falling back to rex.servers()");
+            Vec::new()
+        }
+    }
+}
+
 async fn dump(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let col = Collector::spawn(&args.hosts, args.interval, tx)?;
+    let col = Collector::spawn(&resolve_hosts(args).await, args.interval, tx)?;
     let mut hosts = Vec::new();
     let mut samples = 0u32;
     let stop = terminated();
@@ -91,7 +108,11 @@ async fn dump(args: &Args) -> Result<()> {
                 let Some(ev) = ev else { break };
                 match &ev {
                     Event::Fatal { err } => anyhow::bail!("collector: {err}"),
-                    Event::Exited(msg) => anyhow::bail!("{msg}"),
+                    Event::Exited(msg) => {
+                        eprintln!("collector exited ({msg}), restarting");
+                        continue;
+                    }
+                    Event::Tick { .. } => col.beat(),
                     _ => {}
                 }
                 if let Some(i) = apply_event(&mut hosts, &ev, Instant::now()) {
@@ -113,7 +134,7 @@ async fn dump(args: &Args) -> Result<()> {
             _ = &mut stop => break,
         }
     }
-    col.shutdown(args.interval).await;
+    col.shutdown().await;
     Ok(())
 }
 

@@ -1,0 +1,7 @@
+#!/bin/sh
+here=$(cd "$(dirname "$0")/.." && pwd)
+case "$1 $2" in
+"hosts list") echo '{"home":"mac","hosts":[{"host":{"id":"1","label":"s15"}},{"host":{"id":"2","label":"s2"}}]}' ;;
+"do "*) shift; exec lua5.1 "$here/fake_rex_do.lua" "$here" "$@" ;;
+*) echo "fake rex: unsupported $*" >&2; exit 2 ;;
+esac
