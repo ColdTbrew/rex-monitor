@@ -796,7 +796,7 @@ fn throttle_word(h: &Host, short: bool) -> Option<(String, Level)> {
     } else if has("hw") {
         (if short { "hw" } else { "hw slow" }, Level::Crit)
     } else if has("pwr") {
-        (if short { "pwr" } else { "pwr cap" }, Level::Warn)
+        (if short { "pwr" } else { "pwr cap" }, Level::Ok)
     } else {
         return None;
     };
@@ -824,7 +824,7 @@ fn job_line(buf: &mut Buffer, app: &App, h: &Host, x: u16, y: u16, tw: u16) {
         buf,
         x,
         y,
-        end: (x + tw).saturating_sub(w(&more) + w(&gl) + 2),
+        end: (x + tw).saturating_sub(w(&more) + w(&gl) + 3),
     };
     p.add("▸ ", t.accent())
         .add(j.name(), t.value())
@@ -896,7 +896,11 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
     };
     p.add(&format!("{}× ", gpus.len()), t.dim());
     for g in gpus.iter().take(8) {
-        let st = if g.throttle_tags().is_empty() || dim {
+        let hot = g
+            .throttle_tags()
+            .iter()
+            .any(|tag| *tag == "thermal" || *tag == "hw");
+        let st = if !hot || dim {
             ramp_fg(t, NEUTRAL.ramp(g.util as f64), dim)
         } else {
             t.level(Level::Warn)
@@ -1272,7 +1276,11 @@ fn draw_compact_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: In
             x + tw,
             r.y + 2,
             &s,
-            if dim { t.dim() } else { t.level(l) },
+            if dim || l == Level::Ok {
+                t.dim()
+            } else {
+                t.level(l)
+            },
         );
     } else {
         let mut p = Pen {
@@ -1585,6 +1593,24 @@ fn heat_series(h: &Host, which: Heat, n: usize) -> (Vec<f64>, Option<String>) {
                 .collect(),
             h.load_per_core().map(|v| format!("{v:.2}")),
         ),
+        Heat::Gpu => (
+            h.hist
+                .gpu
+                .tail(n)
+                .into_iter()
+                .map(|v| NEUTRAL.ramp(v))
+                .collect(),
+            h.gpu_avg().map(|v| format!("{v:.0}%")),
+        ),
+    }
+}
+
+fn heat_label(which: Heat) -> &'static str {
+    match which {
+        Heat::Cpu => "cpu",
+        Heat::Mem => "mem",
+        Heat::Load => "load/core",
+        Heat::Gpu => "gpu",
     }
 }
 
@@ -1600,6 +1626,9 @@ fn heat_row(
     let t = &app.theme;
     let (vals, label) = heat_series(h, which, width as usize);
     let pad = width as usize - vals.len();
+    for i in 0..pad {
+        buf.set_string(x + i as u16, y, "·", t.faint());
+    }
     for (i, v) in vals.iter().enumerate() {
         let (s, st) = if t.mono() {
             (Theme::shade(*v).to_string(), Style::new())
@@ -1641,11 +1670,7 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
         + 2;
     let strip = area.width.saturating_sub(name_w + 4 + 7);
     let mins = (strip as u64 * app.interval.as_secs()).div_ceil(60);
-    let metric = match app.heat {
-        Heat::Cpu => "cpu",
-        Heat::Mem => "mem",
-        Heat::Load => "load/core",
-    };
+    let metric = heat_label(app.heat);
     let block = panel(
         t,
         "PULSE",
@@ -1656,20 +1681,22 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
     let buf = f.buffer_mut();
     let x = inner.x + 1;
     let mut y = inner.y;
-    let order = match app.heat {
-        Heat::Cpu => [Heat::Cpu, Heat::Mem, Heat::Load],
-        Heat::Mem => [Heat::Mem, Heat::Cpu, Heat::Load],
-        Heat::Load => [Heat::Load, Heat::Cpu, Heat::Mem],
-    };
+    let any_gpu = vis.iter().any(|&i| !app.hosts[i].gpus().is_empty());
+    let order: Vec<Heat> = std::iter::once(app.heat)
+        .chain([Heat::Cpu, Heat::Gpu, Heat::Mem, Heat::Load])
+        .filter(|&m| m != Heat::Gpu || any_gpu)
+        .fold(Vec::new(), |mut v, m| {
+            if !v.contains(&m) {
+                v.push(m);
+            }
+            v
+        });
+    let group_h = vis.len() as u16 + 2;
     for which in order {
-        if y + 1 >= inner.bottom() {
+        if y + group_h > inner.bottom() {
             break;
         }
-        let label = match which {
-            Heat::Cpu => "cpu",
-            Heat::Mem => "mem",
-            Heat::Load => "load/core",
-        };
+        let label = heat_label(which);
         put(buf, x, y, label, t.dim(), inner.width);
         y += 1;
         for (n, &i) in vis.iter().enumerate() {
@@ -1820,7 +1847,12 @@ fn draw_pulse_events(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
             name_w,
         );
         let mut cx = x + name_w;
-        for (which, label) in [(Heat::Cpu, "cpu "), (Heat::Mem, "mem ")] {
+        let second = if h.gpus().is_empty() {
+            (Heat::Mem, "mem ")
+        } else {
+            (Heat::Gpu, "gpu ")
+        };
+        for (which, label) in [(Heat::Cpu, "cpu "), second] {
             cx = put(buf, cx, y, label, t.dim(), 4);
             let v = heat_row(buf, app, h, which, cx, y, strip).unwrap_or_else(|| "–".into());
             cx += strip;
@@ -2456,11 +2488,11 @@ fn draw_devices(f: &mut Frame, app: &App, h: &Host, r: Rect) {
             for tag in g.throttle_tags() {
                 p.add(
                     &format!(" ▲{tag}"),
-                    t.level(if tag == "pwr" {
-                        Level::Warn
+                    if tag == "pwr" {
+                        t.dim()
                     } else {
-                        Level::Crit
-                    }),
+                        t.level(Level::Crit)
+                    },
                 );
             }
             if let (Some(c), Some(m)) = (g.sm_mhz, g.sm_max_mhz) {

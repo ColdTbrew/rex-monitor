@@ -81,6 +81,7 @@ pub enum Heat {
     Cpu,
     Mem,
     Load,
+    Gpu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,7 +378,8 @@ impl App {
                         self.heat = match self.heat {
                             Heat::Cpu => Heat::Mem,
                             Heat::Mem => Heat::Load,
-                            Heat::Load => Heat::Cpu,
+                            Heat::Load => Heat::Gpu,
+                            Heat::Gpu => Heat::Cpu,
                         }
                     }
                     _ => {}
