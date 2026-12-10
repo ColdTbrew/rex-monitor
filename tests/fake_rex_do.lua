@@ -11,10 +11,10 @@ rex = {
   args = args,
   json = { encode = lib.encode, decode = lib.decode },
   server = function(name)
-    servers[name] = servers[name] or lib.new_server()
+    servers[name] = servers[name] or lib.new_server({ profile = name })
     return servers[name]
   end,
-  servers = function() return { 's15', 's2' } end,
+  servers = function() return { 's15', 's2', 's6' } end,
   sleep = function(sec) os.execute('sleep ' .. sec) end,
   stop = function() stopped = true end,
   every = function(iv, fn) every = { iv = iv, fn = fn } end,
