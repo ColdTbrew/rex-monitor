@@ -1,0 +1,173 @@
+local root = arg[1] or '.'
+local only = arg[2]
+
+local lib = dofile(root .. '/tests/fake_rex_lib.lua')
+local encode, decode, new_server = lib.encode, lib.decode, lib.new_server
+
+local function run(opts)
+  local servers = opts.servers
+  local clock = 1000
+  local events, stopped, tick_fn = {}, false, nil
+  local real_time = os.time
+  os.time = function() return clock end
+  local env_print = print
+  print = function(line) events[#events + 1] = decode(line) end
+  rex = {
+    args = opts.args,
+    json = { encode = encode, decode = decode },
+    server = function(name)
+      local s = servers[name]
+      if not s then error('no such host ' .. name) end
+      return s
+    end,
+    servers = function() return {} end,
+    sleep = function(sec) clock = clock + sec end,
+    stop = function() stopped = true end,
+    every = function(_, fn) tick_fn = fn end,
+  }
+  local chunk = assert(loadfile(root .. '/lua/collector.lua'))
+  chunk()
+  local iv = tonumber(opts.args.interval) or 2
+  for i = 1, opts.ticks do
+    if stopped or not tick_fn then break end
+    if opts.before_tick then opts.before_tick(i) end
+    tick_fn()
+    clock = clock + iv
+  end
+  os.time = real_time
+  print = env_print
+  return events, stopped
+end
+
+local function count(events, pred)
+  local n = 0
+  for _, e in ipairs(events) do if pred(e) then n = n + 1 end end
+  return n
+end
+
+local function live(srv, label)
+  local n = 0
+  for _, s in pairs(srv.sessions) do if s.label == label then n = n + 1 end end
+  return n
+end
+
+local tmp = os.tmpname()
+local function write_ctl(t) local f = io.open(tmp, 'w') f:write(encode(t)) f:close() end
+
+local probe = os.tmpname()
+do local f = io.open(probe, 'w') f:write('echo probe') f:close() end
+
+local scenarios = {}
+
+scenarios.frames_and_ticks = function()
+  local a, b = new_server(), new_server()
+  local ev = run({ servers = { s2 = a, s6 = b }, ticks = 5, args = { hosts = 's2,s6', probe = probe, interval = '2' } })
+  assert(ev[1].t == 'hello', 'hello first')
+  assert(count(ev, function(e) return e.t == 'tick' end) == 5, 'one tick per round')
+  for _, h in ipairs({ 's2', 's6' }) do
+    assert(count(ev, function(e) return e.t == 'frame' and e.host == h end) >= 5, 'frames for ' .. h)
+    assert(count(ev, function(e) return e.t == 'meta' and e.host == h end) == 1, 'meta once for ' .. h)
+  end
+  local seqs = {}
+  for _, e in ipairs(ev) do
+    if e.t == 'frame' and e.host == 's2' then
+      local n = tonumber(e.body:match('END (%d+)'))
+      assert(not seqs[n], 'no duplicate frame ' .. n)
+      seqs[n] = true
+    end
+  end
+  local blk
+  for _, s in pairs(a.sessions) do for id, b in pairs(s.blocks) do blk = b end end
+  assert(blk.cmd[1] == 'bash' and blk.cmd[5] == '6' and blk.cmd[6] == '2', 'probe gets lease and interval')
+  assert(#blk.events >= 4, 'keepalive every tick at default lease')
+end
+
+scenarios.down_host_does_not_stop_others = function()
+  local ok, bad = new_server(), new_server({ down = true })
+  local ev = run({ servers = { s2 = ok, s6 = bad }, ticks = 6, args = { hosts = 's6,s2', probe = probe } })
+  assert(count(ev, function(e) return e.t == 'state' and e.host == 's6' and e.state == 'offline' end) >= 1, 's6 offline')
+  assert(count(ev, function(e) return e.t == 'frame' and e.host == 's2' end) >= 6, 's2 keeps going')
+  assert(count(ev, function(e) return e.t == 'frame' and e.host == 's6' end) == 0, 'no s6 frames')
+end
+
+scenarios.pause_destroys_and_resume_recreates = function()
+  local a = new_server()
+  write_ctl({ nonce = 'x', beat = 0, paused = false })
+  local ev = run({ servers = { s2 = a }, ticks = 8, args = { hosts = 's2', probe = probe, ctl = tmp, nonce = 'x' },
+    before_tick = function(i)
+      write_ctl({ nonce = 'x', beat = i, paused = (i >= 3 and i < 6) })
+      if i == 5 then assert(live(a, 'rex-monitor') == 0, 'paused: no session left') end
+    end })
+  assert(count(ev, function(e) return e.t == 'state' and e.state == 'paused' end) == 1, 'paused once')
+  assert(live(a, 'rex-monitor') == 1, 'resumed with one session')
+end
+
+scenarios.stale_heartbeat_quits_and_cleans_up = function()
+  local a = new_server()
+  write_ctl({ nonce = 'x', beat = 7 })
+  local ev, stopped = run({ servers = { s2 = a }, ticks = 30, args = { hosts = 's2', probe = probe, ctl = tmp, nonce = 'x' } })
+  assert(stopped, 'collector stopped')
+  assert(ev[#ev].t == 'bye', 'bye last')
+  assert(live(a, 'rex-monitor') == 0, 'own session destroyed')
+  local ticks = count(ev, function(e) return e.t == 'tick' end)
+  assert(ticks >= 7 and ticks <= 9, 'quit after about 15 s of stale beat, got ' .. ticks)
+end
+
+scenarios.wrong_nonce_quits = function()
+  local a = new_server()
+  write_ctl({ nonce = 'other', beat = 1 })
+  local ev, stopped = run({ servers = { s2 = a }, ticks = 3, args = { hosts = 's2', probe = probe, ctl = tmp, nonce = 'x' } })
+  assert(stopped and count(ev, function(e) return e.t == 'frame' end) == 0, 'quit before work')
+end
+
+scenarios.gc_needs_two_scans_and_spares_others = function()
+  local a = new_server()
+  local empty = a.add_session('rex-monitor', {})
+  local user = a.add_session('sparkling-meadow', {})
+  local mixed = a.add_session('rex-monitor', { u1 = { label = 'vim', seq = 3 } })
+  local dead = a.add_session('rex-monitor', { p1 = { label = 'rex-monitor-probe', seq = 9, frozen = true } })
+  local alive = a.add_session('rex-monitor', { p2 = { label = 'rex-monitor-probe', seq = 0 } })
+  local seen_after_first
+  run({ servers = { s2 = a }, ticks = 20, args = { hosts = 's2', probe = probe },
+    before_tick = function(i) if i == 2 then seen_after_first = a.sessions[empty] ~= nil end end })
+  assert(seen_after_first, 'first scan alone must not destroy')
+  assert(a.sessions[empty] == nil, 'empty rex-monitor session collected')
+  assert(a.sessions[dead] == nil, 'dead probe session collected')
+  assert(a.sessions[user] ~= nil, 'user session untouched')
+  assert(a.sessions[mixed] ~= nil, 'session with a foreign block untouched')
+  assert(a.sessions[alive] ~= nil, 'live probe session untouched')
+  assert(live(a, 'rex-monitor') == 3, 'own session plus the two spared')
+end
+
+scenarios.hung_probe_gets_new_block = function()
+  local a = new_server({ hung = true })
+  run({ servers = { s2 = a }, ticks = 12, args = { hosts = 's2', probe = probe } })
+  local n = 0
+  for _, s in pairs(a.sessions) do for _ in pairs(s.blocks) do n = n + 1 end end
+  assert(n >= 2, 'a new block was created for the hung probe, blocks=' .. n)
+end
+
+scenarios.detail_mode_sends_d_then_n = function()
+  local a = new_server()
+  write_ctl({ nonce = 'x', beat = 0 })
+  run({ servers = { s2 = a }, ticks = 6, args = { hosts = 's2', probe = probe, ctl = tmp, nonce = 'x' },
+    before_tick = function(i) write_ctl({ nonce = 'x', beat = i, detail = (i == 3 or i == 4) and 's2' or nil }) end })
+  local evs
+  for _, s in pairs(a.sessions) do for _, b in pairs(s.blocks) do evs = table.concat(b.events, '|') end end
+  assert(evs:find('d\n', 1, true) and evs:find('n\n', 1, true), 'mode requests sent: ' .. evs)
+end
+
+local failed = 0
+local names = {}
+for name in pairs(scenarios) do names[#names + 1] = name end
+table.sort(names)
+for _, name in ipairs(names) do
+  if not only or only == name then
+    local ok, err = pcall(scenarios[name])
+    io.stdout:write((ok and 'ok   ' or 'FAIL ') .. name .. (ok and '' or ('  ' .. tostring(err))) .. '\n')
+    if not ok then failed = failed + 1 end
+  end
+end
+os.remove(tmp)
+os.remove(probe)
+os.exit(failed == 0 and 0 or 1)

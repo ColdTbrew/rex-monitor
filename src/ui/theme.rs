@@ -22,20 +22,41 @@ pub struct Theme {
     lut: Vec<Color>,
 }
 
-const STOPS: [(f64, u32); 5] = [(0.0, 0x1D4E5C), (40.0, 0x2DBFA8), (75.0, 0xF2B84B), (90.0, 0xFF7A59), (100.0, 0xFF4F86)];
-const STOPS_256: [(f64, u8); 5] = [(0.0, 23), (40.0, 37), (75.0, 215), (90.0, 209), (100.0, 204)];
+const STOPS: [(f64, u32); 5] = [
+    (0.0, 0x1D4E5C),
+    (40.0, 0x2DBFA8),
+    (75.0, 0xF2B84B),
+    (90.0, 0xFF7A59),
+    (100.0, 0xFF4F86),
+];
+const STOPS_256: [(f64, u8); 5] = [
+    (0.0, 23),
+    (40.0, 37),
+    (75.0, 215),
+    (90.0, 209),
+    (100.0, 204),
+];
 
 fn srgb_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn linear_to_srgb(c: f64) -> f64 {
     let c = c.clamp(0.0, 1.0);
-    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 fn to_oklab(hex: u32) -> [f64; 3] {
-    let [r, g, b] = [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255].map(|c| srgb_to_linear(c as f64 / 255.0));
+    let [r, g, b] =
+        [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255].map(|c| srgb_to_linear(c as f64 / 255.0));
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
     let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
@@ -67,13 +88,23 @@ fn build_lut(depth: Depth) -> Vec<Color> {
             let v = i as f64;
             match depth {
                 Depth::True => {
-                    let k = STOPS.windows(2).position(|w| v <= w[1].0).unwrap_or(STOPS.len() - 2);
+                    let k = STOPS
+                        .windows(2)
+                        .position(|w| v <= w[1].0)
+                        .unwrap_or(STOPS.len() - 2);
                     let (a, b) = (STOPS[k], STOPS[k + 1]);
                     let t = (v - a.0) / (b.0 - a.0);
                     let (x, y) = (to_oklab(a.1), to_oklab(b.1));
                     from_oklab([0, 1, 2].map(|j| x[j] + (y[j] - x[j]) * t))
                 }
-                Depth::Ansi256 => Color::Indexed(STOPS_256.iter().rev().find(|s| v >= s.0).map(|s| s.1).unwrap_or(23)),
+                Depth::Ansi256 => Color::Indexed(
+                    STOPS_256
+                        .iter()
+                        .rev()
+                        .find(|s| v >= s.0)
+                        .map(|s| s.1)
+                        .unwrap_or(23),
+                ),
                 Depth::Ansi16 => {
                     if v >= 90.0 {
                         Color::Red
@@ -94,7 +125,10 @@ fn build_lut(depth: Depth) -> Vec<Color> {
 impl Theme {
     pub fn detect() -> Self {
         let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let truecolor = matches!(std::env::var("COLORTERM").as_deref(), Ok("truecolor") | Ok("24bit"));
+        let truecolor = matches!(
+            std::env::var("COLORTERM").as_deref(),
+            Ok("truecolor") | Ok("24bit")
+        );
         let c256 = std::env::var("TERM").is_ok_and(|t| t.contains("256"));
         Self::with_depth(if no_color {
             Depth::Mono
@@ -136,7 +170,11 @@ impl Theme {
 
     fn detect_color() -> Self {
         let t = Self::detect();
-        if t.depth == Depth::Mono { Self::with_depth(Depth::Ansi256) } else { t }
+        if t.depth == Depth::Mono {
+            Self::with_depth(Depth::Ansi256)
+        } else {
+            t
+        }
     }
 
     pub fn mono(&self) -> bool {
@@ -146,7 +184,6 @@ impl Theme {
     pub fn ramp(&self, v: f64) -> Color {
         self.lut[v.clamp(0.0, 100.0).round() as usize]
     }
-
 
     pub fn shade(v: f64) -> char {
         match v {
@@ -159,7 +196,11 @@ impl Theme {
     }
 
     fn fgs(&self, c: Color) -> Style {
-        if self.mono() { Style::new() } else { Style::new().fg(c) }
+        if self.mono() {
+            Style::new()
+        } else {
+            Style::new().fg(c)
+        }
     }
 
     pub fn text(&self) -> Style {
@@ -172,7 +213,11 @@ impl Theme {
         self.fgs(self.dim)
     }
     pub fn faint(&self) -> Style {
-        if self.mono() { Style::new().add_modifier(Modifier::DIM) } else { Style::new().fg(self.faint) }
+        if self.mono() {
+            Style::new().add_modifier(Modifier::DIM)
+        } else {
+            Style::new().fg(self.faint)
+        }
     }
     pub fn accent(&self) -> Style {
         self.fgs(self.accent)
@@ -181,7 +226,11 @@ impl Theme {
         self.fgs(self.accent2).add_modifier(Modifier::BOLD)
     }
     pub fn off(&self) -> Style {
-        if self.mono() { Style::new().add_modifier(Modifier::DIM) } else { Style::new().fg(self.off) }
+        if self.mono() {
+            Style::new().add_modifier(Modifier::DIM)
+        } else {
+            Style::new().fg(self.off)
+        }
     }
 
     pub fn level(&self, l: Level) -> Style {
@@ -189,8 +238,12 @@ impl Theme {
             (Level::Ok, _) => self.value(),
             (Level::Warn, true) => Style::new().add_modifier(Modifier::BOLD),
             (Level::Crit, true) => Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED),
-            (Level::Warn, false) => Style::new().fg(self.ramp(75.0)).add_modifier(Modifier::BOLD),
-            (Level::Crit, false) => Style::new().fg(self.ramp(100.0)).add_modifier(Modifier::BOLD),
+            (Level::Warn, false) => Style::new()
+                .fg(self.ramp(75.0))
+                .add_modifier(Modifier::BOLD),
+            (Level::Crit, false) => Style::new()
+                .fg(self.ramp(100.0))
+                .add_modifier(Modifier::BOLD),
         }
     }
 
@@ -221,7 +274,9 @@ impl Theme {
         match (self.ramp(base), self.fg) {
             (Color::Rgb(r, g, b), Color::Rgb(fr, fg, fb)) => {
                 let mix = |a: u8, z: u8| (a as f64 + (z as f64 - a as f64) * k).round() as u8;
-                Style::new().fg(Color::Rgb(mix(r, fr), mix(g, fg), mix(b, fb))).add_modifier(Modifier::BOLD)
+                Style::new()
+                    .fg(Color::Rgb(mix(r, fr), mix(g, fg), mix(b, fb)))
+                    .add_modifier(Modifier::BOLD)
             }
             (c, _) => Style::new().fg(c).add_modifier(Modifier::BOLD),
         }
@@ -251,7 +306,11 @@ mod tests {
     #[test]
     fn mono_uses_attributes() {
         let t = Theme::with_depth(Depth::Mono);
-        assert!(t.level(Level::Crit).add_modifier.contains(Modifier::REVERSED));
+        assert!(
+            t.level(Level::Crit)
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
         assert_eq!(Theme::shade(95.0), '█');
         assert_eq!(Theme::shade(1.0), ' ');
     }

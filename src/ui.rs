@@ -6,7 +6,9 @@ use crate::collector::{Collector, Control, Event};
 use crate::model::{Alert, Host, Level, Status};
 use crate::{Args, apply_event};
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -150,7 +152,9 @@ impl App {
             filter: String::new(),
             mode: Mode::Overview,
             paused: None,
-            motion: std::env::var("REX_MONITOR_MOTION").map(|v| v != "off").unwrap_or(true),
+            motion: std::env::var("REX_MONITOR_MOTION")
+                .map(|v| v != "off")
+                .unwrap_or(true),
             interval: Duration::from_secs(interval as u64),
             window: 1,
             notice: None,
@@ -169,7 +173,11 @@ impl App {
     }
 
     pub fn clock(&self, t: SystemTime) -> String {
-        let s = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + self.tz_offset;
+        let s = t
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + self.tz_offset;
         let d = s.rem_euclid(86_400);
         format!("{:02}:{:02}:{:02}", d / 3600, (d % 3600) / 60, d % 60)
     }
@@ -203,7 +211,11 @@ impl App {
             let (ha, hb) = (&self.hosts[a], &self.hosts[b]);
             match self.sort {
                 Sort::Name => ha.name.cmp(&hb.name),
-                Sort::Alerts => self.rank(ha, now).cmp(&self.rank(hb, now)).then(num(hb).total_cmp(&num(ha))).then(ha.name.cmp(&hb.name)),
+                Sort::Alerts => self
+                    .rank(ha, now)
+                    .cmp(&self.rank(hb, now))
+                    .then(num(hb).total_cmp(&num(ha)))
+                    .then(ha.name.cmp(&hb.name)),
                 _ => num(hb).total_cmp(&num(ha)).then(ha.name.cmp(&hb.name)),
             }
         });
@@ -219,7 +231,13 @@ impl App {
     }
 
     pub fn push_log(&mut self, host: &str, level: Option<Level>, glyph: char, text: String) {
-        self.log.push_front(LogLine { at: SystemTime::now(), host: host.to_string(), level, glyph, text });
+        self.log.push_front(LogLine {
+            at: SystemTime::now(),
+            host: host.to_string(),
+            level,
+            glyph,
+            text,
+        });
         self.log.truncate(EVENTS_KEPT);
         if level.is_some_and(|l| l > Level::Ok) {
             self.acked = false;
@@ -233,9 +251,20 @@ impl App {
                 Level::Warn => ('▲', "WARN"),
                 Level::Ok => ('●', "ok"),
             };
-            let fmt = |v: f64| if a.metric == "load/core" { format!("{v:.2}") } else { format!("{v:.0}%") };
+            let fmt = |v: f64| {
+                if a.metric == "load/core" {
+                    format!("{v:.2}")
+                } else {
+                    format!("{v:.0}%")
+                }
+            };
             let text = if a.to > a.from {
-                format!("{} {} ≥ {}  {word}", a.metric, fmt(a.value), fmt(a.threshold))
+                format!(
+                    "{} {} ≥ {}  {word}",
+                    a.metric,
+                    fmt(a.value),
+                    fmt(a.threshold)
+                )
             } else {
                 format!("{} back to {} · {word}", a.metric, fmt(a.value))
             };
@@ -247,7 +276,9 @@ impl App {
         Control {
             quit: false,
             paused: self.paused.is_some(),
-            detail: (self.mode == Mode::Zoom).then(|| self.selected_host().map(|h| h.name.clone())).flatten(),
+            detail: (self.mode == Mode::Zoom)
+                .then(|| self.selected_host().map(|h| h.name.clone()))
+                .flatten(),
         }
     }
 
@@ -307,7 +338,11 @@ impl App {
                     KeyCode::Char('t') => self.theme = self.theme.toggled(),
                     KeyCode::Char('m') => {
                         self.motion = !self.motion;
-                        self.notify(if self.motion { "motion on" } else { "motion off" });
+                        self.notify(if self.motion {
+                            "motion on"
+                        } else {
+                            "motion off"
+                        });
                     }
                     KeyCode::Char('a') => self.acked = true,
                     KeyCode::Char('o') => self.jump = self.selected_host().map(|h| h.name.clone()),
@@ -319,13 +354,17 @@ impl App {
                         }
                     }
                     KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if zoom => self.move_sel(1),
-                    KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if zoom => self.move_sel(-1),
+                    KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if zoom => {
+                        self.move_sel(-1)
+                    }
                     KeyCode::Char('z') if zoom => self.window = (self.window + 1) % 3,
                     KeyCode::Right | KeyCode::Char('l') => self.move_sel(1),
                     KeyCode::Left | KeyCode::Char('h') => self.move_sel(-1),
                     KeyCode::Down | KeyCode::Char('j') => self.move_sel(cols),
                     KeyCode::Up | KeyCode::Char('k') => self.move_sel(-cols),
-                    KeyCode::Enter | KeyCode::Char(' ') if !zoom && !self.visible().is_empty() => self.mode = Mode::Zoom,
+                    KeyCode::Enter | KeyCode::Char(' ') if !zoom && !self.visible().is_empty() => {
+                        self.mode = Mode::Zoom
+                    }
                     KeyCode::Char('s') => {
                         self.sort = self.sort.next();
                         self.notify(format!("sort: {}", self.sort.label()));
@@ -366,7 +405,12 @@ impl App {
                 }
             }
         }
-        if self.paused.is_some() || self.notice.as_ref().is_some_and(|(_, t)| now.duration_since(*t) < Duration::from_secs(4)) {
+        if self.paused.is_some()
+            || self
+                .notice
+                .as_ref()
+                .is_some_and(|(_, t)| now.duration_since(*t) < Duration::from_secs(4))
+        {
             wake = wake.min(Duration::from_secs(1));
         }
         wake
@@ -384,7 +428,10 @@ fn write_snapshot(app: &App, now: Instant) {
                 Status::Offline => "offline",
                 Status::Connecting => "connecting",
             };
-            let summary = h.frame.as_ref().map(|f| format!("{}c · load {:.2} · {} GPU", f.ncpu, f.load[0], f.gpus.len()));
+            let summary = h
+                .frame
+                .as_ref()
+                .map(|f| format!("{}c · load {:.2} · {} GPU", f.ncpu, f.load[0], f.gpus.len()));
             serde_json::json!({
                 "name": h.name, "status": status, "cpu": h.cpu_pct, "mem": h.mem_pct(),
                 "gpu": h.gpu_avg(), "summary": summary,
@@ -399,7 +446,10 @@ fn write_snapshot(app: &App, now: Instant) {
 }
 
 fn rss_kb(pid: u32) -> Option<u64> {
-    let o = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().ok()?;
+    let o = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
 
@@ -414,7 +464,9 @@ fn spawn_input(tx: mpsc::UnboundedSender<TermEvent>) {
 }
 
 fn open_shell(host: &str) -> std::io::Result<std::process::Output> {
-    std::process::Command::new("rex").args(["-S", host, "new", host, "--json"]).output()
+    std::process::Command::new("rex")
+        .args(["-S", host, "new", host, "--json"])
+        .output()
 }
 
 fn on_collector_event(app: &mut App, ev: Event) {
@@ -427,7 +479,12 @@ fn on_collector_event(app: &mut App, ev: Event) {
             if before != after {
                 match state.as_str() {
                     "online" => app.push_log(host, None, '●', "online".into()),
-                    "offline" => app.push_log(host, Some(Level::Crit), '○', format!("offline · {}", err.as_deref().unwrap_or("unreachable"))),
+                    "offline" => app.push_log(
+                        host,
+                        Some(Level::Crit),
+                        '○',
+                        format!("offline · {}", err.as_deref().unwrap_or("unreachable")),
+                    ),
                     _ => {}
                 }
             }
@@ -438,10 +495,19 @@ fn on_collector_event(app: &mut App, ev: Event) {
                 host,
                 None,
                 '·',
-                format!("rex {} · rev {}", version.as_deref().map(glyph::short_version).unwrap_or_default(), rev.map(|r| r.to_string()).unwrap_or_default()),
+                format!(
+                    "rex {} · rev {}",
+                    version
+                        .as_deref()
+                        .map(glyph::short_version)
+                        .unwrap_or_default(),
+                    rev.map(|r| r.to_string()).unwrap_or_default()
+                ),
             );
         }
-        Event::Frame { host, body } => {
+        Event::Frame {
+            host, block, body, ..
+        } => {
             let host = host.clone();
             if let Some(f) = crate::frame::parse(body) {
                 let i = match app.hosts.iter().position(|h| h.name == host) {
@@ -451,6 +517,9 @@ fn on_collector_event(app: &mut App, ev: Event) {
                         app.hosts.len() - 1
                     }
                 };
+                if !app.hosts[i].accept(block.as_deref(), f.seq) {
+                    return;
+                }
                 let alerts = app.hosts[i].apply(f, now);
                 app.on_alerts(&host, alerts);
                 app.last_tick = Some(SystemTime::now());
@@ -464,7 +533,7 @@ fn on_collector_event(app: &mut App, ev: Event) {
 
 pub async fn run(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let collector = Collector::spawn(&args.hosts, args.interval, tx)?;
+    let collector = Collector::spawn(&crate::resolve_hosts(args).await, args.interval, tx)?;
     let (ktx, mut krx) = mpsc::unbounded_channel();
     spawn_input(ktx);
 
@@ -486,16 +555,31 @@ pub async fn run(args: &Args) -> Result<()> {
             last_draw = now;
             dirty = false;
             frames.push_back(now);
-            while frames.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(10)) {
+            while frames
+                .front()
+                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(10))
+            {
                 frames.pop_front();
             }
             app.fps = frames.len() as f64 / 10.0;
         }
-        let wait = if dirty { FRAME_MIN.saturating_sub(now.duration_since(last_draw)) } else { app.next_wake(now) };
+        let wait = if dirty {
+            FRAME_MIN.saturating_sub(now.duration_since(last_draw))
+        } else {
+            app.next_wake(now)
+        };
         tokio::select! {
             ev = rx.recv() => match ev {
                 Some(Event::Fatal { err }) => { fatal = Some(err); break; }
-                Some(Event::Exited(msg)) => { fatal = Some(msg); break; }
+                Some(Event::Exited(msg)) => {
+                    app.notify(format!("collector restarting: {msg}"));
+                    dirty = true;
+                }
+                Some(Event::Tick { .. }) => {
+                    collector.beat();
+                    app.last_tick = Some(SystemTime::now());
+                    dirty = true;
+                }
                 Some(ev) => {
                     let keep = app.selected_host().map(|h| h.name.clone());
                     on_collector_event(&mut app, ev);
@@ -524,7 +608,9 @@ pub async fn run(args: &Args) -> Result<()> {
         }
         if let Some(host) = app.jump.take() {
             match open_shell(&host) {
-                Ok(o) if o.status.success() => app.notify(format!("new session on {host} — find it under {host} in the sidebar")),
+                Ok(o) if o.status.success() => app.notify(format!(
+                    "new session on {host} — find it under {host} in the sidebar"
+                )),
                 Ok(o) => app.notify(String::from_utf8_lossy(&o.stderr).trim().to_string()),
                 Err(e) => app.notify(e.to_string()),
             }
@@ -541,7 +627,7 @@ pub async fn run(args: &Args) -> Result<()> {
         }
     }
     ratatui::restore();
-    collector.shutdown(args.interval).await;
+    collector.shutdown().await;
     if let Some(err) = fatal {
         anyhow::bail!("collector: {err}");
     }

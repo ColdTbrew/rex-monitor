@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Lua 5.1 for the collector scenarios
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - name: Syntax check Lua and the probe
+        if: runner.os == 'Linux'
+        run: |
+          luac5.1 -p lua/*.lua tests/*.lua
+          bash -n probe/linux.sh
+      - run: cargo test
+      - name: End to end with the fake rex
+        if: runner.os == 'Linux'
+        run: |
+          cargo build
+          PATH="$PWD/tests/fake-bin:$PATH" timeout 60 ./target/debug/rex-monitor --dump --count 3 --interval 1 | tee dump.jsonl
+          test "$(wc -l < dump.jsonl)" -ge 9

@@ -1,4 +1,5 @@
 mod collector;
+mod discovery;
 mod frame;
 mod model;
 mod ui;
@@ -11,15 +12,26 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Live resource monitor for the hosts of your Rex servers")]
+#[command(
+    version,
+    about = "Live resource monitor for the hosts of your Rex servers"
+)]
 pub struct Args {
-    #[arg(long, value_delimiter = ',', help = "Rex host labels to watch (default: all from `rex hosts`)")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "Rex host labels to watch (default: all from `rex hosts`)"
+    )]
     pub hosts: Vec<String>,
     #[arg(long, default_value_t = 2, help = "Seconds between samples", value_parser = clap::value_parser!(u32).range(1..=60))]
     pub interval: u32,
     #[arg(long, help = "Print JSON lines per sample instead of the dashboard")]
     pub dump: bool,
-    #[arg(long, default_value_t = 0, help = "With --dump, stop after N samples per host")]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "With --dump, stop after N samples per host"
+    )]
     pub count: u32,
 }
 
@@ -57,9 +69,14 @@ pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<us
             hosts[i].rev = *rev;
             Some(i)
         }
-        Event::Frame { host, body } => {
+        Event::Frame {
+            host, block, body, ..
+        } => {
             let f = frame::parse(body)?;
             let i = find(hosts, host);
+            if !hosts[i].accept(block.as_deref(), f.seq) {
+                return None;
+            }
             hosts[i].apply(f, now);
             Some(i)
         }
@@ -78,9 +95,22 @@ pub async fn terminated() {
     }
 }
 
+pub async fn resolve_hosts(args: &Args) -> Vec<String> {
+    if !args.hosts.is_empty() {
+        return args.hosts.clone();
+    }
+    match discovery::discover().await {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("rex-monitor: {e:#}; falling back to rex.servers()");
+            Vec::new()
+        }
+    }
+}
+
 async fn dump(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let col = Collector::spawn(&args.hosts, args.interval, tx)?;
+    let col = Collector::spawn(&resolve_hosts(args).await, args.interval, tx)?;
     let mut hosts = Vec::new();
     let mut samples = 0u32;
     let stop = terminated();
@@ -91,7 +121,11 @@ async fn dump(args: &Args) -> Result<()> {
                 let Some(ev) = ev else { break };
                 match &ev {
                     Event::Fatal { err } => anyhow::bail!("collector: {err}"),
-                    Event::Exited(msg) => anyhow::bail!("{msg}"),
+                    Event::Exited(msg) => {
+                        eprintln!("collector exited ({msg}), restarting");
+                        continue;
+                    }
+                    Event::Tick { .. } => col.beat(),
                     _ => {}
                 }
                 if let Some(i) = apply_event(&mut hosts, &ev, Instant::now()) {
@@ -113,7 +147,7 @@ async fn dump(args: &Args) -> Result<()> {
             _ = &mut stop => break,
         }
     }
-    col.shutdown(args.interval).await;
+    col.shutdown().await;
     Ok(())
 }
 

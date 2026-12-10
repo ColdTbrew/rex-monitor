@@ -859,11 +859,17 @@ rex-monitor/
 - [ ] 로컬 플러그인 API(§2.3, §3.3): `session.new_layer`/`new_window`, 포커스가 원격 세션일 때 레이어 블록이 어느 서버에서 도는지, 키바인딩 문법, `rex config check/reload`, `open_shell`로 원격에 새 세션+창 열기
 
 **구현:**
-- [ ] `lua/collector.lua`: 세션/블록 수명주기, self-clocked 읽기 + keepalive, `(block_id, N)` 중복 제거, 빠른 시작, 호출 데드라인·느린 레인, §7.2 오류 매핑(409 1회 재attach, 걸린 probe 재생성), GC(§4.5 규칙 2–3), 백오프, pause 시 poke 중단 + destroy, ctl(nonce, heartbeat, EPIPE) 종료, `tick` 이벤트
-- [ ] `probe/linux.sh`: §4.2 골격(`trap … EXIT` + `trap exit HUP TERM INT`, `exec 2>/dev/null`, 요청 줄 파싱, eval coproc), fork 금지 구문 준수, `timeout` 감싼 `df -lkP`·`ps`, 인터페이스별 NET, `GI`/`G` age, 문자열 치환, 80칸 미만 줄
-- [ ] `src/collector.rs`: 내용 해시 자산 설치, spawn, ctl 쓰기·정리, 수집기 재시작 백오프
-- [ ] `src/discovery.rs`: `rex hosts list --json`
-- [ ] `src/frame.rs`: 와이어 포맷 파서(고정 태그, N/END 일치) + 실측 픽스처
+- [x] (코드 완료, 실측 전) `lua/collector.lua`: 세션/블록 수명주기, self-clocked 읽기 + keepalive, `(block_id, N)` 중복 제거, 빠른 시작, 호출 데드라인·느린 레인, §7.2 오류 매핑(409 1회 재attach, 걸린 probe 재생성), GC(§4.5 규칙 2–3), 백오프, pause 시 poke 중단 + destroy, ctl(nonce, heartbeat, EPIPE) 종료, `tick` 이벤트
+- [x] (코드 완료, 실측 전) `probe/linux.sh`: §4.2 골격(`trap … EXIT` + `trap exit HUP TERM INT`, `exec 2>/dev/null`, 요청 줄 파싱, eval coproc), fork 금지 구문 준수, `timeout` 감싼 `df -lkP`·`ps`, 인터페이스별 NET, `GI`/`G` age, 문자열 치환, 80칸 미만 줄
+- [x] (코드 완료, 실측 전) `src/collector.rs`: 내용 해시 자산 설치, spawn, ctl 쓰기·정리, 수집기 재시작 백오프
+- [x] `src/discovery.rs`: `rex hosts list --json`
+- [x] `src/frame.rs`: 와이어 포맷 파서(고정 태그, N/END 일치). 픽스처는 로컬 bash로 돌린 실제 probe 출력 + 손으로 만든 s2 프레임이다. s15·s2·s6 실측 프레임 픽스처는 아직 없다
+
+**클라우드 구현 메모 (2026-12-10, rex 없이 검증):**
+- `cargo test`에 가짜 Rex 서버 위에서 `collector.lua`를 돌리는 시나리오 8개가 들어 있다(`tests/collector_harness.lua`, lua5.1 필요): 프레임·틱, 죽은 호스트 격리, pause 시 세션 0개, heartbeat 정지 시 종료와 정리, nonce 불일치, GC 두 번 스캔 규칙(사용자 세션·외부 블록 세션·살아 있는 probe 세션 보존), 걸린 probe 재생성, 드릴다운 `d`/`n` 요청.
+- `tests/fake-bin/rex`로 `PATH`를 바꾸면 `rex-monitor --dump`를 실제 FIFO·ctl·heartbeat 경로로 끝까지 돌릴 수 있다. TUI `kill -9` 후 수집기가 EPIPE로 1초 안에 종료, 수집기 `kill -9` 후 TUI가 재시작하는 것까지 확인했다.
+- 실측에서 확인할 가정: `rex.sleep`의 소수 초 지원(빠른 시작 0.3 s/1.0 s), `session.list`·`list_blocks`·`server.version` 필드 이름(코드는 `sessions`/`blocks`/`session_id`/`block_id`/`label`/`api_revision`/`rex_version`과 몇 가지 대안을 받는다), `rtt_ms`는 Rex Lua에서 벽시계 ms를 얻는 방법을 확인할 때까지 비워 둔다.
+- 줄 길이 제한 때문에 `K`는 코어당 `idx total idle_all` 세 값으로 줄였고(한 줄에 3코어), `P`의 args는 30자로 자른다. `D`의 마운트 경로 공백은 `\040`으로 쓴다. `GI`의 이름 공백은 `_`로 쓴다.
 
 **측정 → §8.2 갱신:** 원격 probe CPU·fork 수/프레임, 원격 RSS, 프레임 크기와 네트워크량, lease 수집기 RSS/CPU(3대, 틱당 RPC 최대 2개 + ctl 읽기), p99 틱 시간(→ lease 식).
 
@@ -947,3 +953,45 @@ rex-monitor/
 | 12 | 원격 Rex 서버의 블록 생성·소멸 비용(재연결이 잦은 경우) | 원격 서버 부하 | 백오프 하한 2 s, 상한 60 s. interval·lease 변경은 요청 줄로 처리해 재생성 없음. Phase 1에서 재연결 폭주 테스트 |
 | 13 | `--timeout`이 연결 수명을 자른다면 장수명 수집기 구조 자체가 흔들림 | 아키텍처 | Phase 1 첫 관문. 수명을 자른다면 큰 T를 쓰고 호출 데드라인은 느린 레인·호스트별 콜백으로 대신한다 |
 | 14 | 원격 재시작 후 복원된 `rex-monitor` 세션이 죽은 블록을 들고 돌아옴 | 세션 누수 | GC 규칙 2의 "모든 블록이 probe이고 `2 × lease` 동안 프레임 변화 없음" 조건. Phase 1에서 s15로 확인(사용자 승인 시) |
+
+---
+
+## 16. 모델 학습 모니터링 (제안, 2026-12-10, 구현 범위는 사용자 확인 후)
+
+사용자는 이 모니터를 주로 ML/DL 학습 중에 쓴다. 그래서 학습에 중요한 지표를 1급으로 올린다. 원칙(원격 설치물 없음, 정상 프레임 fork 0, 사용자 세션 불가침)은 그대로 지킨다.
+
+### 16.1 추가 지표
+
+| 묶음 | 지표 | 수집 방법 | 비용 |
+|---|---|---|---|
+| GPU 상세 | util, **mem 대역폭 util**, VRAM, 온도, **power.draw / power.limit**, **SM 클럭 / 최대 클럭**, **throttle 이유**(thermal, power cap, HW slowdown), 팬 | 기존 `nvidia-smi -lms` coproc의 `--query-gpu` 필드만 늘림 | fork 추가 0 |
+| GPU 작업 | GPU별 프로세스(pid, user, VRAM), 명령줄 | `nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory` 15프레임마다 + `/proc/<pid>/cmdline`·`status` builtin read | 약 30초마다 fork 1 |
+| 입력 병목 | 학습 프로세스와 자식(dataloader worker)의 CPU 합, iowait, 디스크 읽기 MB/s | `/proc/<pid>/stat`, `/proc/<pid>/task/*/children`, `/proc/diskstats` builtin read | fork 0 |
+| 메모리 위험 | 호스트 RAM·swap, **`/dev/shm` 사용량**(dataloader 공유 메모리), **OOM kill 카운터** | `/proc/meminfo`, 저주기 `df /dev/shm`, `/proc/vmstat`의 `oom_kill` | fork 0(+30초마다 df에 합침) |
+| 분산 학습 | NIC별 처리량(기존), **InfiniBand 송수신** | `/sys/class/infiniband/*/ports/*/counters/port_{rcv,xmit}_data` builtin read | fork 0 |
+| 학습 진행 (자동 감지만) | **loss, step/s(it/s), step/총 step, ETA**, lr | 설정 없음. GPU 작업 프로세스의 `/proc/<pid>/fd/1`·`fd/2`가 일반 파일이면(nohup, `> train.log`) 그 파일을, 아니면 그 프로세스가 쓰기로 연 `*.log`/`*.txt`와 `cwd`의 `wandb/latest-run/files/output.log`를 후보로 삼는다. probe가 `exec 5<파일`로 한 번 열고 매 프레임 `read -t 0 -u 5`로 새 줄만 읽는다(`tail` fork 없음). tqdm 진행줄과 `loss=0.123` 같은 key=value는 TUI가 파싱한다. 출력이 터미널(pty)뿐이면 사용자 세션을 읽지 않는다는 원칙(§4.5) 때문에 이 지표는 비워 두고 T1·T2 지표만 보여 준다 | fork 0 |
+
+### 16.2 와이어 포맷 추가안
+- `G`에 필드 추가: `index,util,mem_util,mem_used,mem_total,temp,power,power_limit,sm_clk,sm_max,throttle_hex,fan age_s` (80칸 미만 유지).
+- `GP gpu_index pid user vram_mib` + `GC pid cmd(≤30자)`: GPU 작업.
+- `IO read_kBps write_kBps iowait`(TUI 델타용 누적값으로 출력), `SHM size used`, `OOM count`, `IB name rx tx`.
+- `TR path_id raw_line(≤60자)`: 로그에서 새로 읽은 줄 중 패턴에 맞는 마지막 줄만. 해석은 TUI.
+
+### 16.3 화면
+- GPU 호스트에서 학습 프로세스가 보이면 카드가 **Training 모드**로 바뀐다: 큰 숫자를 CPU/MEM 대신 **GPU util / VRAM**으로, 아래 줄에 GPU별 미니 게이지와 throttle 표식, 작업명·user·사용 GPU.
+- 새 **RUNS** 패널: 작업별 GPU 사용 요약, 로그가 자동 감지되면 step/s·loss 스파크라인, 진행률 바와 ETA.
+- 드릴다운에 GPU 탭 강화: GPU별 util·mem_util·power/limit·클럭·온도 히스토리, 그 GPU를 쓰는 프로세스.
+
+### 16.4 학습 알림 (히스테리시스 규칙은 §10.6과 같음)
+- **GPU 굶주림:** 학습 프로세스가 있는데 GPU util < 30%가 30초 이상, 동시에 iowait 높거나 dataloader CPU 포화면 "input-bound" 배지.
+- **멈춘 학습:** GPU util이 0%로 떨어지고 step 로그가 2분 이상 안 오름.
+- **VRAM 95% 이상**, **thermal/power throttle 발생**, **OOM kill 증가**, **`/dev/shm` 90% 이상**.
+- 로그가 자동 감지된 경우: **loss NaN/inf**, **step/s 30% 이상 하락**.
+
+### 16.5 설정 없음 (사용자 요구, 2026-12-10)
+학습할 때 따로 설정하는 일은 없어야 한다. 학습 프로세스는 `nvidia-smi --query-compute-apps`로 자동으로 찾고, 진행 지표도 위의 자동 감지로만 얻는다. 자동으로 못 찾으면 그 칸은 비워 두고 설정을 요구하지 않는다. `config.toml`은 임계치 조정 같은 선택 사항으로만 남긴다.
+
+### 16.6 단계
+- **T1 (작고 안전):** GPU 상세 필드, throttle, GPU 작업 매핑, OOM·`/dev/shm`, Training 모드 카드.
+- **T2:** 입력 병목 휴리스틱(프로세스 트리 CPU, diskstats), InfiniBand, 학습 알림.
+- **T3:** 자동 감지된 로그에서 loss·step/s·ETA와 RUNS 패널(감지되는 경우에만 표시).

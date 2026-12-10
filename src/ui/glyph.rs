@@ -26,7 +26,9 @@ fn dots_for(v: f64, max: f64, levels: usize) -> usize {
     if v <= 0.0 || max <= 0.0 {
         return 0;
     }
-    ((v / max) * levels as f64).round().clamp(1.0, levels as f64) as usize
+    ((v / max) * levels as f64)
+        .round()
+        .clamp(1.0, levels as f64) as usize
 }
 
 pub fn braille(samples: &[f64], cols: usize, rows: usize, max: f64) -> Vec<Vec<Cell>> {
@@ -53,8 +55,16 @@ pub fn braille(samples: &[f64], cols: usize, rows: usize, max: f64) -> Vec<Vec<C
                             }
                         }
                     }
-                    let ch = if bits == 0 { ' ' } else { char::from_u32(0x2800 + bits as u32).unwrap_or(' ') };
-                    Cell { ch, value: l.unwrap_or(0.0).max(rr.unwrap_or(0.0)), top }
+                    let ch = if bits == 0 {
+                        ' '
+                    } else {
+                        char::from_u32(0x2800 + bits as u32).unwrap_or(' ')
+                    };
+                    Cell {
+                        ch,
+                        value: l.unwrap_or(0.0).max(rr.unwrap_or(0.0)),
+                        top,
+                    }
                 })
                 .collect()
         })
@@ -72,7 +82,11 @@ pub fn spark_cells(samples: &[f64], cols: usize, max: f64) -> Vec<(char, f64)> {
 }
 
 pub fn block_for(v: f64, max: f64) -> char {
-    BLOCKS[if max <= 0.0 { 0 } else { ((v / max) * 7.0).round().clamp(0.0, 7.0) as usize }]
+    BLOCKS[if max <= 0.0 {
+        0
+    } else {
+        ((v / max) * 7.0).round().clamp(0.0, 7.0) as usize
+    }]
 }
 
 pub fn eighths(frac: f64, width: usize) -> Vec<(char, f64)> {
@@ -111,17 +125,29 @@ pub fn rate_short(bps: Option<f64>) -> String {
         v /= 1000.0;
         i += 1;
     }
-    if v >= 100.0 || i == 0 { format!("{v:.0}{}", units[i]) } else { format!("{v:.1}{}", units[i]) }
+    if v >= 100.0 || i == 0 {
+        format!("{v:.0}{}", units[i])
+    } else {
+        format!("{v:.1}{}", units[i])
+    }
 }
 
 pub fn gib(kb: u64) -> String {
     let g = kb as f64 / 1_048_576.0;
-    if g >= 100.0 { format!("{g:.0}") } else { format!("{g:.1}") }
+    if g >= 100.0 {
+        format!("{g:.0}")
+    } else {
+        format!("{g:.1}")
+    }
 }
 
 pub fn size(kb: u64) -> String {
     let g = kb as f64 / 1_048_576.0;
-    if g >= 1024.0 { format!("{:.1}T", g / 1024.0) } else { format!("{g:.0}G") }
+    if g >= 1024.0 {
+        format!("{:.1}T", g / 1024.0)
+    } else {
+        format!("{g:.0}G")
+    }
 }
 
 pub fn uptime(secs: f64) -> String {
