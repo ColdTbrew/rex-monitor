@@ -1,0 +1,26 @@
+#!/bin/bash
+q=
+for a in "$@"; do
+	case $a in --query-gpu=*) q=${a#*=} ;; --query-compute-apps=*) q=apps ;; esac
+done
+case $q in
+*clocks_event_reasons*) exit 2 ;;
+apps)
+	for p in ${FAKE_NV_PIDS:-1}; do echo "$p, GPU-aaaa, 40000"; done
+	echo "1, GPU-bbbb, [N/A]"
+	exit 0
+	;;
+index,name,memory.total,uuid)
+	echo "0, NVIDIA A100 80GB PCIe, 81920, GPU-aaaa"
+	echo "1, NVIDIA A100 80GB PCIe, 81920, GPU-bbbb"
+	exit 0
+	;;
+esac
+line() {
+	echo "0, 97, 64011, 81920, 71, 275.70, 88, 300.00, 1410, 1410, 0x0000000000000004, [N/A]"
+	echo "1, 3, 1, 81920, 40, 60.10, 0, 300.00, 210, 1410, 0x0000000000000001, [N/A]"
+}
+case " $* " in
+*" -lms "*) while :; do line; sleep 1; done ;;
+*) line ;;
+esac

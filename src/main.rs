@@ -1,0 +1,167 @@
+mod collector;
+mod discovery;
+mod frame;
+mod model;
+mod ui;
+
+use anyhow::Result;
+use clap::Parser;
+use collector::{Collector, Event};
+use model::{Host, Link};
+use std::time::Instant;
+use tokio::sync::mpsc;
+
+#[derive(Parser, Debug)]
+#[command(
+    version,
+    about = "Live resource monitor for the hosts of your Rex servers"
+)]
+pub struct Args {
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "Rex host labels to watch (default: all from `rex hosts`)"
+    )]
+    pub hosts: Vec<String>,
+    #[arg(long, default_value_t = 2, help = "Seconds between samples", value_parser = clap::value_parser!(u32).range(1..=60))]
+    pub interval: u32,
+    #[arg(long, help = "Print JSON lines per sample instead of the dashboard")]
+    pub dump: bool,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "With --dump, stop after N samples per host"
+    )]
+    pub count: u32,
+}
+
+pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<usize> {
+    let find = |hosts: &mut Vec<Host>, name: &str| -> usize {
+        match hosts.iter().position(|h| h.name == name) {
+            Some(i) => i,
+            None => {
+                hosts.push(Host::new(name));
+                hosts.len() - 1
+            }
+        }
+    };
+    match ev {
+        Event::Hello { hosts: names } => {
+            for n in names {
+                find(hosts, n);
+            }
+            None
+        }
+        Event::State { host, state, err } => {
+            let i = find(hosts, host);
+            hosts[i].link = match state.as_str() {
+                "online" => Link::Online,
+                "offline" => Link::Offline,
+                "paused" => hosts[i].link,
+                _ => Link::Connecting,
+            };
+            hosts[i].error = err.clone();
+            Some(i)
+        }
+        Event::Meta { host, version, rev } => {
+            let i = find(hosts, host);
+            hosts[i].version = version.clone();
+            hosts[i].rev = *rev;
+            Some(i)
+        }
+        Event::Frame {
+            host, block, body, ..
+        } => {
+            let f = frame::parse(body)?;
+            let i = find(hosts, host);
+            if !hosts[i].accept(block.as_deref(), f.seq) {
+                return None;
+            }
+            hosts[i].apply(f, now);
+            Some(i)
+        }
+        _ => None,
+    }
+}
+
+pub async fn terminated() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = hup.recv() => {}
+        _ = term.recv() => {}
+    }
+}
+
+pub async fn resolve_hosts(args: &Args) -> Vec<String> {
+    if !args.hosts.is_empty() {
+        return args.hosts.clone();
+    }
+    match discovery::discover().await {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("rex-monitor: {e:#}; falling back to rex.servers()");
+            Vec::new()
+        }
+    }
+}
+
+async fn dump(args: &Args) -> Result<()> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let wanted = resolve_hosts(args).await;
+    let col = Collector::spawn(&wanted, args.interval, tx)?;
+    let mut hosts = Vec::new();
+    let mut samples: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let stop = terminated();
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            ev = rx.recv() => {
+                let Some(ev) = ev else { break };
+                match &ev {
+                    Event::Fatal { err } => anyhow::bail!("collector: {err}"),
+                    Event::Exited(msg) => {
+                        eprintln!("collector exited ({msg}), restarting");
+                        continue;
+                    }
+                    Event::Tick { .. } => col.beat(),
+                    _ => {}
+                }
+                if let Some(i) = apply_event(&mut hosts, &ev, Instant::now()) {
+                    let h = &hosts[i];
+                    if matches!(ev, Event::Frame { .. }) && h.cpu_pct.is_some() {
+                        println!("{}", serde_json::json!({
+                            "host": h.name, "cpu": h.cpu_pct, "mem": h.mem_pct(),
+                            "load1": h.frame.as_ref().map(|f| f.load[0]),
+                            "rx_bps": h.rx_bps, "tx_bps": h.tx_bps, "gpu": h.gpu_avg(),
+                            "disk_max": h.disk_max().map(|m| (m.path.clone(), 100.0 * m.used_kb as f64 / m.size_kb as f64)),
+                            "vram": h.vram_pct(), "shm": h.shm_pct(), "oom_kills": h.oom_kills,
+                            "throttle": h.throttled(),
+                            "jobs": h.jobs.iter().map(|j| serde_json::json!({
+                                "name": j.name(), "user": j.user, "gpus": j.gpus, "vram_mib": j.vram_mib,
+                            })).collect::<Vec<_>>(),
+                        }));
+                        *samples.entry(h.name.clone()).or_default() += 1;
+                        if args.count > 0 && wanted.iter().all(|w| samples.get(w.as_str()).is_some_and(|&n| n >= args.count)) { break; }
+                    } else if let Event::State { host, state, err } = &ev {
+                        eprintln!("{host}: {state}{}", err.as_deref().map(|e| format!(" ({e})")).unwrap_or_default());
+                    }
+                }
+            }
+            _ = &mut stop => break,
+        }
+    }
+    col.shutdown().await;
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    if args.dump {
+        return dump(&args).await;
+    }
+    ui::run(&args).await
+}
