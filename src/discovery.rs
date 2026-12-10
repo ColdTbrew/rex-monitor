@@ -31,12 +31,19 @@ pub fn parse_hosts(json: &str) -> Result<Vec<String>> {
 }
 
 pub async fn discover() -> Result<Vec<String>> {
-    let run = tokio::process::Command::new("rex").args(["hosts", "list", "--json"]).kill_on_drop(true).output();
+    let run = tokio::process::Command::new("rex")
+        .args(["hosts", "list", "--json"])
+        .kill_on_drop(true)
+        .output();
     let out = tokio::time::timeout(Duration::from_secs(15), run)
         .await
         .context("`rex hosts list --json` timed out")?
         .context("running `rex hosts list --json` (is rex on PATH?)")?;
-    anyhow::ensure!(out.status.success(), "`rex hosts list --json` failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    anyhow::ensure!(
+        out.status.success(),
+        "`rex hosts list --json` failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
     parse_hosts(&String::from_utf8_lossy(&out.stdout))
 }
 
@@ -57,7 +64,11 @@ mod tests {
 
     #[test]
     fn empty_list() {
-        assert!(parse_hosts(r#"{"home":"mac","hosts":[]}"#).unwrap().is_empty());
+        assert!(
+            parse_hosts(r#"{"home":"mac","hosts":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
         assert!(parse_hosts(r#"{"home":"mac"}"#).unwrap().is_empty());
     }
 

@@ -12,15 +12,26 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Live resource monitor for the hosts of your Rex servers")]
+#[command(
+    version,
+    about = "Live resource monitor for the hosts of your Rex servers"
+)]
 pub struct Args {
-    #[arg(long, value_delimiter = ',', help = "Rex host labels to watch (default: all from `rex hosts`)")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "Rex host labels to watch (default: all from `rex hosts`)"
+    )]
     pub hosts: Vec<String>,
     #[arg(long, default_value_t = 2, help = "Seconds between samples", value_parser = clap::value_parser!(u32).range(1..=60))]
     pub interval: u32,
     #[arg(long, help = "Print JSON lines per sample instead of the dashboard")]
     pub dump: bool,
-    #[arg(long, default_value_t = 0, help = "With --dump, stop after N samples per host")]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "With --dump, stop after N samples per host"
+    )]
     pub count: u32,
 }
 
@@ -58,7 +69,9 @@ pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<us
             hosts[i].rev = *rev;
             Some(i)
         }
-        Event::Frame { host, block, body, .. } => {
+        Event::Frame {
+            host, block, body, ..
+        } => {
             let f = frame::parse(body)?;
             let i = find(hosts, host);
             if !hosts[i].accept(block.as_deref(), f.seq) {

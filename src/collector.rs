@@ -18,12 +18,31 @@ const STALE_FILES: Duration = Duration::from_secs(60);
 #[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Event {
-    Hello { hosts: Vec<String> },
-    State { host: String, state: String, err: Option<String> },
-    Frame { host: String, block: Option<String>, rtt_ms: Option<u32>, body: String },
-    Meta { host: String, version: Option<String>, rev: Option<u32> },
-    Tick { seq: u64 },
-    Fatal { err: String },
+    Hello {
+        hosts: Vec<String>,
+    },
+    State {
+        host: String,
+        state: String,
+        err: Option<String>,
+    },
+    Frame {
+        host: String,
+        block: Option<String>,
+        rtt_ms: Option<u32>,
+        body: String,
+    },
+    Meta {
+        host: String,
+        version: Option<String>,
+        rev: Option<u32>,
+    },
+    Tick {
+        seq: u64,
+    },
+    Fatal {
+        err: String,
+    },
     Bye,
     #[serde(skip)]
     Exited(String),
@@ -88,20 +107,36 @@ fn install(dir: &Path, name: &str, body: &str) -> Result<PathBuf> {
 fn install_assets(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok((
-        install(dir, &asset_name("collector", "lua", COLLECTOR_LUA), COLLECTOR_LUA)?,
+        install(
+            dir,
+            &asset_name("collector", "lua", COLLECTOR_LUA),
+            COLLECTOR_LUA,
+        )?,
         install(dir, &asset_name("linux", "sh", PROBE_LINUX), PROBE_LINUX)?,
     ))
 }
 
 pub fn sweep(dir: &Path, own_pid: u32, max_age: Duration) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(pid) = name.strip_prefix("ctl-").and_then(|n| n.strip_suffix(".json")) else { continue };
+        let Some(pid) = name
+            .strip_prefix("ctl-")
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
         if pid == own_pid.to_string() {
             continue;
         }
-        let stale = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > max_age);
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d > max_age);
         if stale {
             let _ = std::fs::remove_file(e.path());
             let _ = std::fs::remove_file(dir.join(format!("events-{pid}.fifo")));
@@ -112,16 +147,26 @@ pub fn sweep(dir: &Path, own_pid: u32, max_age: Duration) {
 
 fn tail(path: &Path) -> Option<String> {
     let s = std::fs::read_to_string(path).ok()?;
-    s.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("running:")).map(str::to_string)
+    s.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty() && !l.starts_with("running:"))
+        .map(str::to_string)
 }
 
 pub fn state_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("rex-monitor")
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rex-monitor")
 }
 
 fn write_ctl(path: &Path, nonce: &str, interval: u32, sh: &Shared) {
     let tmp = path.with_extension("tmp");
-    let wire = Wire { nonce, control: &sh.control, interval, beat: sh.beat };
+    let wire = Wire {
+        nonce,
+        control: &sh.control,
+        interval,
+        beat: sh.beat,
+    };
     if let Ok(s) = serde_json::to_string(&wire) {
         if std::fs::write(&tmp, s).is_ok() {
             let _ = std::fs::rename(&tmp, path);
@@ -130,7 +175,11 @@ fn write_ctl(path: &Path, nonce: &str, interval: u32, sh: &Shared) {
 }
 
 pub fn next_backoff(cur: Duration, ran_for: Duration) -> Duration {
-    if ran_for >= HEALTHY_RUN { RESTART_MIN } else { (cur * 2).min(RESTART_MAX) }
+    if ran_for >= HEALTHY_RUN {
+        RESTART_MIN
+    } else {
+        (cur * 2).min(RESTART_MAX)
+    }
 }
 
 struct Launch {
@@ -146,7 +195,10 @@ struct Launch {
 
 impl Launch {
     fn spawn(&self) -> Result<tokio::process::Child> {
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log)?;
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)?;
         let mut cmd = Command::new("rex");
         cmd.arg("do")
             .arg(&self.lua)
@@ -158,29 +210,56 @@ impl Launch {
         if !self.hosts.is_empty() {
             cmd.arg(format!("hosts={}", self.hosts.join(",")));
         }
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log)).kill_on_drop(false).process_group(0);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(log))
+            .kill_on_drop(false)
+            .process_group(0);
         cmd.spawn().context("starting `rex do` (is rex on PATH?)")
     }
 }
 
 impl Collector {
-    pub fn spawn(hosts: &[String], interval: u32, tx: mpsc::UnboundedSender<Event>) -> Result<Self> {
+    pub fn spawn(
+        hosts: &[String],
+        interval: u32,
+        tx: mpsc::UnboundedSender<Event>,
+    ) -> Result<Self> {
         let dir = state_dir();
         let (lua, probe) = install_assets(&dir)?;
         let pid = std::process::id();
         sweep(&dir, pid, STALE_FILES);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let nonce = hash8(&format!("{pid}-{nanos}"));
         let ctl_path = dir.join(format!("ctl-{pid}.json"));
         let fifo_path = dir.join(format!("events-{pid}.fifo"));
         let log_path = dir.join(format!("collector-{pid}.log"));
-        let shared = Arc::new(Mutex::new(Shared { control: Control::default(), beat: 0 }));
-        write_ctl(&ctl_path, &nonce, interval, &shared.lock().expect("fresh lock"));
+        let shared = Arc::new(Mutex::new(Shared {
+            control: Control::default(),
+            beat: 0,
+        }));
+        write_ctl(
+            &ctl_path,
+            &nonce,
+            interval,
+            &shared.lock().expect("fresh lock"),
+        );
 
         let _ = std::fs::remove_file(&fifo_path);
-        let ok = std::process::Command::new("mkfifo").arg(&fifo_path).status().map(|s| s.success()).unwrap_or(false);
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
         anyhow::ensure!(ok, "mkfifo {} failed", fifo_path.display());
-        let fifo = std::fs::OpenOptions::new().read(true).write(true).open(&fifo_path).context("opening event fifo")?;
+        let fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo_path)
+            .context("opening event fifo")?;
         let tx_fifo = tx.clone();
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(fifo).lines() {
@@ -245,7 +324,17 @@ impl Collector {
                 }
             }
         });
-        Ok(Self { ctl_path, fifo_path, log_path, nonce, interval, shared, pid: child_pid, stop, supervisor })
+        Ok(Self {
+            ctl_path,
+            fifo_path,
+            log_path,
+            nonce,
+            interval,
+            shared,
+            pid: child_pid,
+            stop,
+            supervisor,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -267,7 +356,10 @@ impl Collector {
     }
 
     pub async fn shutdown(self) {
-        self.control(&Control { quit: true, ..Default::default() });
+        self.control(&Control {
+            quit: true,
+            ..Default::default()
+        });
         let _ = self.stop.send(true);
         let _ = self.supervisor.await;
         let _ = std::fs::remove_file(&self.ctl_path);
@@ -286,7 +378,11 @@ mod tests {
         let b = asset_name("collector", "lua", "print(2)");
         assert_ne!(a, b);
         assert_eq!(a, asset_name("collector", "lua", "print(1)"));
-        assert!(a.starts_with("collector-") && a.ends_with(".lua") && a.len() == "collector-".len() + 8 + 4);
+        assert!(
+            a.starts_with("collector-")
+                && a.ends_with(".lua")
+                && a.len() == "collector-".len() + 8 + 4
+        );
     }
 
     #[test]
@@ -317,13 +413,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn lua_collector_scenarios() {
-        if std::process::Command::new("lua5.1").arg("-v").output().is_err() {
+        if std::process::Command::new("lua5.1")
+            .arg("-v")
+            .output()
+            .is_err()
+        {
             eprintln!("lua5.1 not installed, skipping");
             return;
         }
         let root = env!("CARGO_MANIFEST_DIR");
-        let out = std::process::Command::new("lua5.1").args([&format!("{root}/tests/collector_harness.lua"), root]).output().unwrap();
+        let out = std::process::Command::new("lua5.1")
+            .args([&format!("{root}/tests/collector_harness.lua"), root])
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

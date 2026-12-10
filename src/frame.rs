@@ -9,7 +9,11 @@ pub struct CpuTimes {
 
 impl CpuTimes {
     fn parse(fields: &str) -> Option<Self> {
-        let v: Vec<u64> = fields.split_whitespace().take(8).filter_map(|x| x.parse().ok()).collect();
+        let v: Vec<u64> = fields
+            .split_whitespace()
+            .take(8)
+            .filter_map(|x| x.parse().ok())
+            .collect();
         if v.len() < 4 {
             return None;
         }
@@ -107,14 +111,18 @@ fn num<T: std::str::FromStr>(s: Option<&str>) -> Option<T> {
 }
 
 fn clean(line: &str) -> String {
-    line.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
+    line.chars()
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect()
 }
 
 fn unescape_mount(s: &str) -> String {
     s.replace("\\040", " ")
 }
 
-const TAGS: &[&str] = &["N", "C", "I", "K", "M", "L", "U", "NET", "D", "GI", "G", "G!", "P", "END"];
+const TAGS: &[&str] = &[
+    "N", "C", "I", "K", "M", "L", "U", "NET", "D", "GI", "G", "G!", "P", "END",
+];
 
 pub fn parse(body: &str) -> Option<Frame> {
     let lines: Vec<String> = body
@@ -135,7 +143,12 @@ pub fn parse(body: &str) -> Option<Frame> {
     if end_tag != "END" || num::<u64>(Some(end_seq))? != seq {
         return None;
     }
-    let mut f = Frame { seq, detail: req.split_whitespace().any(|t| t == "d"), req, ..Default::default() };
+    let mut f = Frame {
+        seq,
+        detail: req.split_whitespace().any(|t| t == "d"),
+        req,
+        ..Default::default()
+    };
     let mut mounts = Vec::new();
     for line in &lines[1..lines.len() - 1] {
         let (key, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
@@ -144,9 +157,19 @@ pub fn parse(body: &str) -> Option<Frame> {
             "N" | "END" => return None,
             "C" => f.cpu = CpuTimes::parse(rest)?,
             "K" => {
-                let v: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                let v: Vec<u64> = rest
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
                 for c in v.chunks_exact(3) {
-                    f.cores.push((c[0] as u32, CpuTimes { total: c[1], idle: c[2], ..Default::default() }));
+                    f.cores.push((
+                        c[0] as u32,
+                        CpuTimes {
+                            total: c[1],
+                            idle: c[2],
+                            ..Default::default()
+                        },
+                    ));
                 }
             }
             "I" => {
@@ -177,19 +200,35 @@ pub fn parse(body: &str) -> Option<Frame> {
             }
             "U" => f.uptime_s = num(it.next()).unwrap_or(0.0),
             "NET" => {
-                if let (Some(name), Some(rx), Some(tx)) = (it.next(), num(it.next()), num(it.next())) {
-                    f.net.push(Iface { name: name.to_string(), rx, tx });
+                if let (Some(name), Some(rx), Some(tx)) =
+                    (it.next(), num(it.next()), num(it.next()))
+                {
+                    f.net.push(Iface {
+                        name: name.to_string(),
+                        rx,
+                        tx,
+                    });
                 }
             }
             "D" => {
                 let path = unescape_mount(it.next().unwrap_or_default());
                 if let (Some(size_kb), Some(used_kb)) = (num(it.next()), num(it.next())) {
-                    mounts.push(Mount { path, size_kb, used_kb });
+                    mounts.push(Mount {
+                        path,
+                        size_kb,
+                        used_kb,
+                    });
                 }
             }
             "GI" => {
-                if let (Some(index), Some(name), Some(mem)) = (num(it.next()), it.next(), num(it.next())) {
-                    f.gpu_info.push(GpuInfo { index, name: name.replace('_', " "), mem_total_mib: mem });
+                if let (Some(index), Some(name), Some(mem)) =
+                    (num(it.next()), it.next(), num(it.next()))
+                {
+                    f.gpu_info.push(GpuInfo {
+                        index,
+                        name: name.replace('_', " "),
+                        mem_total_mib: mem,
+                    });
                 }
             }
             "G" => {
@@ -211,11 +250,22 @@ pub fn parse(body: &str) -> Option<Frame> {
             }
             "G!" => f.gpu_dead = true,
             "P" => {
-                if let (Some(pid), Some(user), Some(cpu), Some(mem), Some(rss_kb)) =
-                    (num(it.next()), it.next(), num(it.next()), num(it.next()), num(it.next()))
-                {
+                if let (Some(pid), Some(user), Some(cpu), Some(mem), Some(rss_kb)) = (
+                    num(it.next()),
+                    it.next(),
+                    num(it.next()),
+                    num(it.next()),
+                    num(it.next()),
+                ) {
                     let comm = it.collect::<Vec<_>>().join(" ");
-                    f.procs.push(Proc { pid, user: user.to_string(), cpu, mem, rss_kb, comm });
+                    f.procs.push(Proc {
+                        pid,
+                        user: user.to_string(),
+                        cpu,
+                        mem,
+                        rss_kb,
+                        comm,
+                    });
                 }
             }
             _ => {}
@@ -292,7 +342,17 @@ mod tests {
         let f = parse("N 5 d\nC 10 0 10 70 10 0 0 0\nK 0 100 70 1 200 150 2 300 290\nK 3 50 10\nP 42 alice 99.5 1.2 2048 python train.py\nEND 5").unwrap();
         assert!(f.detail);
         assert_eq!(f.cores.len(), 4);
-        assert_eq!(f.cores[1], (1, CpuTimes { total: 200, idle: 150, ..Default::default() }));
+        assert_eq!(
+            f.cores[1],
+            (
+                1,
+                CpuTimes {
+                    total: 200,
+                    idle: 150,
+                    ..Default::default()
+                }
+            )
+        );
         assert_eq!(f.procs[0].comm, "python train.py");
         assert_eq!(f.procs[0].rss_kb, 2048);
         assert!(f.mounts.is_none());
@@ -332,9 +392,18 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(stdin);
         let mut out = String::new();
-        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
         child.wait().unwrap();
-        let frames: Vec<Frame> = out.split("\u{1b}[H\u{1b}[2J\u{1b}[3J").filter(|s| !s.is_empty()).map(|s| parse(s).expect(s)).collect();
+        let frames: Vec<Frame> = out
+            .split("\u{1b}[H\u{1b}[2J\u{1b}[3J")
+            .filter(|s| !s.is_empty())
+            .map(|s| parse(s).expect(s))
+            .collect();
         assert!(frames.len() >= 2, "{out}");
         assert_eq!(frames[0].seq, 0);
         assert!(frames[0].info.as_ref().is_some_and(|i| i.ncpu > 0));

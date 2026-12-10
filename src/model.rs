@@ -52,10 +52,26 @@ pub struct Threshold {
     pub release: f64,
 }
 
-pub const CPU: Threshold = Threshold { warn: 75.0, crit: 90.0, release: 5.0 };
-pub const MEM: Threshold = Threshold { warn: 80.0, crit: 90.0, release: 5.0 };
-pub const LOAD_PER_CORE: Threshold = Threshold { warn: 1.0, crit: 1.5, release: 0.1 };
-pub const GPU_TEMP: Threshold = Threshold { warn: 85.0, crit: 95.0, release: 3.0 };
+pub const CPU: Threshold = Threshold {
+    warn: 75.0,
+    crit: 90.0,
+    release: 5.0,
+};
+pub const MEM: Threshold = Threshold {
+    warn: 80.0,
+    crit: 90.0,
+    release: 5.0,
+};
+pub const LOAD_PER_CORE: Threshold = Threshold {
+    warn: 1.0,
+    crit: 1.5,
+    release: 0.1,
+};
+pub const GPU_TEMP: Threshold = Threshold {
+    warn: 85.0,
+    crit: 95.0,
+    release: 3.0,
+};
 
 impl Threshold {
     pub fn level(&self, v: f64) -> Level {
@@ -98,7 +114,10 @@ pub struct Gate {
 
 impl Default for Gate {
     fn default() -> Self {
-        Self { level: Level::Ok, pending: None }
+        Self {
+            level: Level::Ok,
+            pending: None,
+        }
     }
 }
 
@@ -219,8 +238,16 @@ fn split(prev: &CpuTimes, cur: &CpuTimes) -> Option<CpuSplit> {
     if dt <= 0.0 {
         return None;
     }
-    let p = |a: u64, b: u64| b.checked_sub(a).map(|d| 100.0 * d as f64 / dt).unwrap_or(0.0);
-    Some(CpuSplit { user: p(prev.user, cur.user), system: p(prev.system, cur.system), iowait: p(prev.iowait, cur.iowait) })
+    let p = |a: u64, b: u64| {
+        b.checked_sub(a)
+            .map(|d| 100.0 * d as f64 / dt)
+            .unwrap_or(0.0)
+    };
+    Some(CpuSplit {
+        user: p(prev.user, cur.user),
+        system: p(prev.system, cur.system),
+        iowait: p(prev.iowait, cur.iowait),
+    })
 }
 
 pub fn net_rates(prev: &[Iface], cur: &[Iface], secs: f64) -> Option<(f64, f64)> {
@@ -229,8 +256,12 @@ pub fn net_rates(prev: &[Iface], cur: &[Iface], secs: f64) -> Option<(f64, f64)>
     }
     let (mut rx, mut tx) = (0u64, 0u64);
     for c in cur {
-        let Some(p) = prev.iter().find(|p| p.name == c.name) else { continue };
-        let (Some(dr), Some(dt)) = (c.rx.checked_sub(p.rx), c.tx.checked_sub(p.tx)) else { continue };
+        let Some(p) = prev.iter().find(|p| p.name == c.name) else {
+            continue;
+        };
+        let (Some(dr), Some(dt)) = (c.rx.checked_sub(p.rx), c.tx.checked_sub(p.tx)) else {
+            continue;
+        };
         rx += dr;
         tx += dt;
     }
@@ -277,18 +308,27 @@ impl Host {
         match (self.link, self.last_frame) {
             (Link::Offline, _) => Status::Offline,
             (_, None) => Status::Connecting,
-            (_, Some(t)) if now.duration_since(t) <= interval * 2 + Duration::from_millis(500) => Status::Online,
+            (_, Some(t)) if now.duration_since(t) <= interval * 2 + Duration::from_millis(500) => {
+                Status::Online
+            }
             _ => Status::Stale,
         }
     }
 
     pub fn level(&self) -> Level {
-        self.gates.cpu.level.max(self.gates.mem.level).max(self.gates.load.level)
+        self.gates
+            .cpu
+            .level
+            .max(self.gates.mem.level)
+            .max(self.gates.load.level)
     }
 
     pub fn mem_pct(&self) -> Option<f64> {
         let f = self.frame.as_ref()?;
-        (f.mem_total_kb > 0).then(|| 100.0 * (f.mem_total_kb - f.mem_avail_kb.min(f.mem_total_kb)) as f64 / f.mem_total_kb as f64)
+        (f.mem_total_kb > 0).then(|| {
+            100.0 * (f.mem_total_kb - f.mem_avail_kb.min(f.mem_total_kb)) as f64
+                / f.mem_total_kb as f64
+        })
     }
 
     pub fn load_per_core(&self) -> Option<f64> {
@@ -297,7 +337,10 @@ impl Host {
     }
 
     pub fn gpus(&self) -> &[Gpu] {
-        self.frame.as_ref().map(|f| f.gpus.as_slice()).unwrap_or(&[])
+        self.frame
+            .as_ref()
+            .map(|f| f.gpus.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn gpu_avg(&self) -> Option<f64> {
@@ -350,7 +393,12 @@ impl Host {
                 }
             }
             if !f.cores.is_empty() && p.cores.len() == f.cores.len() {
-                self.core_pct = p.cores.iter().zip(&f.cores).map(|(a, b)| cpu_pct(&a.1, &b.1).unwrap_or(0.0)).collect();
+                self.core_pct = p
+                    .cores
+                    .iter()
+                    .zip(&f.cores)
+                    .map(|(a, b)| cpu_pct(&a.1, &b.1).unwrap_or(0.0))
+                    .collect();
             }
             if let Some(v) = self.cpu_pct {
                 self.hist.cpu.push(v);
@@ -394,8 +442,18 @@ impl Host {
         let mut feed = |gate: &mut Gate, th: &Threshold, v: Option<f64>, metric: &'static str| {
             if let Some(v) = v {
                 if let Some((from, to)) = gate.feed(th, v) {
-                    let threshold = if to >= from { if to == Level::Crit { th.crit } else { th.warn } } else { th.warn };
-                    alerts.push(Alert { metric, from, to, value: v, threshold });
+                    let threshold = if to >= from {
+                        if to == Level::Crit { th.crit } else { th.warn }
+                    } else {
+                        th.warn
+                    };
+                    alerts.push(Alert {
+                        metric,
+                        from,
+                        to,
+                        value: v,
+                        threshold,
+                    });
                 }
             }
         };
@@ -415,7 +473,11 @@ mod tests {
     use crate::frame::parse;
 
     fn ct(total: u64, idle: u64) -> CpuTimes {
-        CpuTimes { total, idle, ..Default::default() }
+        CpuTimes {
+            total,
+            idle,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -429,7 +491,10 @@ mod tests {
     fn rates_use_uptime_delta() {
         let mut h = Host::new("s2");
         let t = Instant::now();
-        h.apply(parse("N 1 \nC 100 0 0 900\nU 100.0\nNET eth0 1000 0\nM 100 25 0 0\nEND 1").unwrap(), t);
+        h.apply(
+            parse("N 1 \nC 100 0 0 900\nU 100.0\nNET eth0 1000 0\nM 100 25 0 0\nEND 1").unwrap(),
+            t,
+        );
         h.apply(parse("N 2 \nC 200 0 0 1800\nU 102.0\nNET eth0 5000 2000\nNET eth1 9000 9000\nM 100 50 0 0\nEND 2").unwrap(), t);
         assert_eq!(h.rx_bps, Some(2000.0));
         assert_eq!(h.tx_bps, Some(1000.0));
@@ -441,15 +506,45 @@ mod tests {
 
     #[test]
     fn counter_reset_on_one_iface_drops_only_that_iface() {
-        let a = vec![Iface { name: "a".into(), rx: 100, tx: 100 }, Iface { name: "b".into(), rx: 500, tx: 500 }];
-        let b = vec![Iface { name: "a".into(), rx: 300, tx: 100 }, Iface { name: "b".into(), rx: 10, tx: 10 }];
+        let a = vec![
+            Iface {
+                name: "a".into(),
+                rx: 100,
+                tx: 100,
+            },
+            Iface {
+                name: "b".into(),
+                rx: 500,
+                tx: 500,
+            },
+        ];
+        let b = vec![
+            Iface {
+                name: "a".into(),
+                rx: 300,
+                tx: 100,
+            },
+            Iface {
+                name: "b".into(),
+                rx: 10,
+                tx: 10,
+            },
+        ];
         assert_eq!(net_rates(&a, &b, 2.0), Some((100.0, 0.0)));
     }
 
     #[test]
     fn impossible_net_jump_is_dropped() {
-        let a = vec![Iface { name: "a".into(), rx: 0, tx: 0 }];
-        let b = vec![Iface { name: "a".into(), rx: u64::MAX / 2, tx: 0 }];
+        let a = vec![Iface {
+            name: "a".into(),
+            rx: 0,
+            tx: 0,
+        }];
+        let b = vec![Iface {
+            name: "a".into(),
+            rx: u64::MAX / 2,
+            tx: 0,
+        }];
         assert_eq!(net_rates(&a, &b, 2.0), None);
     }
 
@@ -457,7 +552,10 @@ mod tests {
     fn reboot_drops_baseline_and_info_is_carried() {
         let mut h = Host::new("s2");
         let t = Instant::now();
-        h.apply(parse("N 0 \nC 100 0 0 900\nI box 6.1 8 5.1\nU 100.0\nEND 0").unwrap(), t);
+        h.apply(
+            parse("N 0 \nC 100 0 0 900\nI box 6.1 8 5.1\nU 100.0\nEND 0").unwrap(),
+            t,
+        );
         h.apply(parse("N 1 \nC 200 0 0 1800\nU 102.0\nEND 1").unwrap(), t);
         assert_eq!(h.frame.as_ref().unwrap().ncpu, 8);
         assert_eq!(h.cpu_pct, Some(10.0));
