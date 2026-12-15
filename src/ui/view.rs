@@ -486,6 +486,16 @@ fn pick_tier(app: &App, n: usize, avail: Rect) -> Tier {
     Tier::List
 }
 
+fn card_column(width: u16, gap: u16, count: u16, col: u16) -> (u16, u16) {
+    let available = width - gap * (count - 1);
+    let base = available / count;
+    let extra = available % count;
+    (
+        col * (base + gap) + col.min(extra),
+        base + u16::from(col < extra),
+    )
+}
+
 fn draw_overview(f: &mut Frame, app: &App, area: Rect, now: Instant) {
     let vis = app.visible();
     if vis.is_empty() {
@@ -528,13 +538,28 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect, now: Instant) {
         .max(1)
         .min(vis.len() as u16);
     app.cols.set(cols as usize);
-    let cw = ((area.width - gap * (cols - 1)) / cols).min(cw + cw / 4);
     let rows = (vis.len() as u16).div_ceil(cols);
-    let grid_h = rows * ch + rows.saturating_sub(1);
-    for (n, &i) in vis.iter().enumerate() {
-        let (r, c) = (n as u16 / cols, n as u16 % cols);
+    let n = vis.len() as u16;
+    let mut grid_h = rows * ch + rows.saturating_sub(1);
+    let mut ch = ch;
+    if tier == Tier::Full && area.width >= 90 {
+        // Reserve one label and one spacer per metric, plus borders and the time axis.
+        let metrics = if vis.iter().any(|&i| !app.hosts[i].gpus().is_empty()) {
+            4
+        } else {
+            3
+        };
+        let reserve = metrics * (n + 2) + 3;
+        let extra = (area.height.saturating_sub(grid_h + 1 + reserve) / rows).min(6);
+        ch += extra;
+        grid_h += rows * extra;
+    }
+    for (index, &i) in vis.iter().enumerate() {
+        let (r, c) = (index as u16 / cols, index as u16 % cols);
+        let row_cols = cols.min(n - r * cols);
+        let (offset, cw) = card_column(area.width, gap, row_cols, c);
         let rect = Rect {
-            x: area.x + c * (cw + gap),
+            x: area.x + offset,
             y: area.y + r * (ch + 1),
             width: cw,
             height: ch,
@@ -542,16 +567,23 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect, now: Instant) {
         if rect.bottom() > area.bottom() {
             break;
         }
-        draw_card(f, app, &app.hosts[i], n == app.selected, tier, rect, now);
+        draw_card(
+            f,
+            app,
+            &app.hosts[i],
+            index == app.selected,
+            tier,
+            rect,
+            now,
+        );
     }
     let rest = Rect {
         y: area.y + grid_h + 1,
         height: area.bottom().saturating_sub(area.y + grid_h + 1),
         ..area
     };
-    let n = vis.len() as u16;
     if tier == Tier::Full && rest.height >= 3 * n + 8 && rest.width >= 90 {
-        let ew = (rest.width / 3).clamp(36, 44);
+        let ew = (rest.width / 3).clamp(36, 64);
         let pulse = Rect {
             width: rest.width - ew - 1,
             ..rest
@@ -703,6 +735,39 @@ fn big(buf: &mut Buffer, x: u16, y: u16, v: Option<f64>, st: Style, pct_st: Styl
             );
         }
     }
+}
+
+fn card_chart(
+    buf: &mut Buffer,
+    app: &App,
+    history: &Ring,
+    mut area: Rect,
+    th: &Threshold,
+    dim: bool,
+) {
+    let mut guides: &[f64] = &[];
+    if area.height >= 5 && area.width >= 32 {
+        for (row, label) in [
+            (0, "100┤"),
+            ((area.height - 1) / 2, " 50┤"),
+            (area.height - 1, "  0┤"),
+        ] {
+            put(buf, area.x, area.y + row, label, app.theme.dim(), 4);
+        }
+        area.x += 4;
+        area.width -= 4;
+        guides = &[100.0, 50.01, 0.01];
+    }
+    aurora(
+        buf,
+        app,
+        &history.tail(area.width as usize * 2),
+        area,
+        100.0,
+        th,
+        dim,
+        guides,
+    );
 }
 
 fn aurora(
@@ -871,22 +936,16 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
     );
     big(buf, mx, y, vram, vst, t.dim(), tw / 2);
     y += 3;
-    aurora(
+    let chart_height = 2 + r.height.saturating_sub(FULL.1 - 2);
+    card_chart(
         buf,
         app,
-        &h.hist.gpu.tail(tw as usize * 2),
-        Rect {
-            x,
-            y,
-            width: tw,
-            height: 2,
-        },
-        100.0,
+        &h.hist.gpu,
+        Rect::new(x, y, tw, chart_height),
         &NEUTRAL,
         dim,
-        &[],
     );
-    y += 2;
+    y += chart_height;
     let thr = throttle_word(h, false);
     let mut p = Pen {
         buf,
@@ -1051,22 +1110,16 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         tw / 2,
     );
     y += 3;
-    aurora(
+    let chart_height = 2 + r.height.saturating_sub(FULL.1 - 2);
+    card_chart(
         buf,
         app,
-        &h.hist.cpu.tail(tw as usize * 2),
-        Rect {
-            x,
-            y,
-            width: tw,
-            height: 2,
-        },
-        100.0,
+        &h.hist.cpu,
+        Rect::new(x, y, tw, chart_height),
         &CPU,
         dim,
-        &[],
     );
-    y += 2;
+    y += chart_height;
     let s = h.split;
     let mut p = Pen {
         buf,
@@ -1680,7 +1733,6 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
     block.render(area, f.buffer_mut());
     let buf = f.buffer_mut();
     let x = inner.x + 1;
-    let mut y = inner.y;
     let any_gpu = vis.iter().any(|&i| !app.hosts[i].gpus().is_empty());
     let order: Vec<Heat> = std::iter::once(app.heat)
         .chain([Heat::Cpu, Heat::Gpu, Heat::Mem, Heat::Load])
@@ -1692,10 +1744,10 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
             v
         });
     let group_h = vis.len() as u16 + 2;
-    for which in order {
-        if y + group_h > inner.bottom() {
-            break;
-        }
+    let groups = (inner.height / group_h).min(order.len() as u16);
+    for (idx, which) in order.into_iter().take(groups as usize).enumerate() {
+        let mut y =
+            inner.y + idx as u16 * (inner.height - group_h) / groups.saturating_sub(1).max(1);
         let label = heat_label(which);
         put(buf, x, y, label, t.dim(), inner.width);
         y += 1;
@@ -1726,7 +1778,6 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
             );
             y += 1;
         }
-        y += 1;
     }
     let ay = inner.bottom().saturating_sub(1);
     put(buf, x + name_w, ay, &format!("-{mins}m"), t.faint(), 6);
@@ -1818,7 +1869,7 @@ fn draw_pulse_events(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
         .max()
         .unwrap_or(3)
         + 1;
-    let strip = (area.width.saturating_sub(name_w + 4 + 26) / 2).clamp(6, 30);
+    let strip = (area.width.saturating_sub(name_w + 4 + 26) / 2).max(6);
     let block = panel(
         t,
         "PULSE · EVENTS",
@@ -2662,5 +2713,38 @@ fn draw_help(f: &mut Frame, t: &Theme, area: Rect) {
             t.dim(),
             inner.width.saturating_sub(17),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_uses_the_right_edge_at_different_sizes() {
+        let mut app = App::new(2);
+        app.hosts = ["s15", "s2", "s6"].map(Host::new).into();
+        for (width, height) in [(80, 24), (120, 35), (175, 48), (240, 60)] {
+            let backend = ratatui::backend::TestBackend::new(width, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let frame = terminal.draw(|f| draw(f, &app, Instant::now())).unwrap();
+            assert_eq!(frame.buffer[(width - 2, 2)].symbol(), "╮");
+        }
+    }
+
+    #[test]
+    fn cards_fill_each_row_with_even_widths() {
+        for width in [80, 120, 175, 240] {
+            for count in 1..=5 {
+                let mut end = 0;
+                for col in 0..count {
+                    let (x, w) = card_column(width, 2, count, col);
+                    assert_eq!(x, if col == 0 { 0 } else { end + 2 });
+                    assert!(w.abs_diff(card_column(width, 2, count, 0).1) <= 1);
+                    end = x + w;
+                }
+                assert_eq!(end, width);
+            }
+        }
     }
 }

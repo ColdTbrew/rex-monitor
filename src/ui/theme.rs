@@ -207,7 +207,8 @@ impl Theme {
         self.fgs(self.fg)
     }
     pub fn value(&self) -> Style {
-        self.fgs(self.fg).add_modifier(Modifier::BOLD)
+        // Let the terminal choose a contrasting foreground on light and dark backgrounds.
+        self.fgs(Color::Reset).add_modifier(Modifier::BOLD)
     }
     pub fn dim(&self) -> Style {
         self.fgs(self.dim)
@@ -286,6 +287,16 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_values_follow_the_terminal_foreground() {
+        for depth in [Depth::True, Depth::Ansi256, Depth::Ansi16] {
+            let t = Theme::with_depth(depth);
+            assert_eq!(t.level(Level::Ok).fg, Some(Color::Reset));
+            assert_ne!(t.level(Level::Warn).fg, t.value().fg);
+            assert_ne!(t.level(Level::Crit).fg, t.value().fg);
+        }
+    }
 
     #[test]
     fn lut_hits_stops() {

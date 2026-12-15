@@ -128,7 +128,7 @@ scenarios.gc_needs_two_scans_and_spares_others = function()
   local dead = a.add_session('rex-monitor', { p1 = { label = 'rex-monitor-probe', seq = 9, frozen = true } })
   local alive = a.add_session('rex-monitor', { p2 = { label = 'rex-monitor-probe', seq = 0 } })
   local seen_after_first
-  run({ servers = { s2 = a }, ticks = 20, args = { hosts = 's2', probe = probe },
+  run({ servers = { s2 = a }, ticks = 55, args = { hosts = 's2', probe = probe },
     before_tick = function(i) if i == 2 then seen_after_first = a.sessions[empty] ~= nil end end })
   assert(seen_after_first, 'first scan alone must not destroy')
   assert(a.sessions[empty] == nil, 'empty rex-monitor session collected')
@@ -136,7 +136,7 @@ scenarios.gc_needs_two_scans_and_spares_others = function()
   assert(a.sessions[user] ~= nil, 'user session untouched')
   assert(a.sessions[mixed] ~= nil, 'session with a foreign block untouched')
   assert(a.sessions[alive] ~= nil, 'live probe session untouched')
-  assert(live(a, 'rex-monitor') == 3, 'own session plus the two spared')
+  assert(live(a, 'rex-monitor') == 2, 'reuse the live probe and spare the mixed session')
 end
 
 scenarios.hung_probe_gets_new_block = function()
@@ -144,7 +144,10 @@ scenarios.hung_probe_gets_new_block = function()
   run({ servers = { s2 = a }, ticks = 12, args = { hosts = 's2', probe = probe } })
   local n = 0
   for _, s in pairs(a.sessions) do for _ in pairs(s.blocks) do n = n + 1 end end
-  assert(n >= 2, 'a new block was created for the hung probe, blocks=' .. n)
+  assert(n == 1, 'old probe must be removed before replacement')
+  local launches = 0
+  for _, method in ipairs(a.calls) do if method == 'session.new_block' then launches = launches + 1 end end
+  assert(launches == 2, 'expected one replacement')
 end
 
 scenarios.detail_mode_sends_d_then_n = function()
@@ -155,6 +158,45 @@ scenarios.detail_mode_sends_d_then_n = function()
   local evs
   for _, s in pairs(a.sessions) do for _, b in pairs(s.blocks) do evs = table.concat(b.events, '|') end end
   assert(evs:find('d\n', 1, true) and evs:find('n\n', 1, true), 'mode requests sent: ' .. evs)
+end
+
+scenarios.shared_probe_survives_pause_and_quit = function()
+  local a = new_server()
+  local existing = { label = 'rex-monitor-probe', seq = 5, events = {} }
+  local sid = a.add_session('rex-monitor', { p = existing, user = { label = 'shell', events = {} } })
+  local ev, stopped = run({ servers = { s2 = a }, ticks = 8,
+    args = { hosts = 's2,s2', probe = probe, ctl = tmp, nonce = 'x' },
+    before_tick = function(i) write_ctl({ nonce = 'x', beat = i, paused = i == 3, quit = i == 7 }) end })
+  assert(stopped and a.sessions[sid] and live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' and e.block == 'p' end) >= 4)
+  assert(#a.sessions[sid].blocks.user.events == 0)
+  for _, m in ipairs(a.calls) do
+    assert(m ~= 'session.create' and m ~= 'session.destroy' and m ~= 'session.new_block', m)
+  end
+end
+
+scenarios.shared_probe_owner_exits = function()
+  local a = new_server()
+  local sid = a.add_session('rex-monitor', { p = { label = 'rex-monitor-probe', seq = 1, events = {} } })
+  local ev = run({ servers = { s2 = a }, ticks = 9, args = { hosts = 's2', probe = probe },
+    before_tick = function(i) if i == 3 then a.sessions[sid] = nil end end })
+  assert(live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' and e.block ~= 'p' end) > 0)
+end
+
+scenarios.simultaneous_start = function()
+  local a = new_server()
+  local call = a.call
+  a.call = function(method, params)
+    if method == 'session.create' then
+      a.add_session('rex-monitor', { p = { label = 'rex-monitor-probe', seq = 2, events = {} } })
+    end
+    return call(method, params)
+  end
+  local ev = run({ servers = { s2 = a }, ticks = 4, args = { hosts = 's2', probe = probe } })
+  assert(live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' and e.block == 'p' end) > 0)
+  for _, m in ipairs(a.calls) do assert(m ~= 'session.new_block') end
 end
 
 local failed = 0

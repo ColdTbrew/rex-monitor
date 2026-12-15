@@ -15,7 +15,7 @@ const RESTART_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_RUN: Duration = Duration::from_secs(60);
 const STALE_FILES: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Event {
     Hello {
@@ -48,7 +48,7 @@ pub enum Event {
     Exited(String),
 }
 
-#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, serde::Serialize)]
 pub struct Control {
     pub quit: bool,
     pub paused: bool,
@@ -69,7 +69,10 @@ struct Shared {
     beat: u64,
 }
 
-pub struct Collector {
+mod share;
+pub use share::Collector;
+
+struct Worker {
     ctl_path: PathBuf,
     fifo_path: PathBuf,
     log_path: PathBuf,
@@ -219,7 +222,7 @@ impl Launch {
     }
 }
 
-impl Collector {
+impl Worker {
     pub fn spawn(
         hosts: &[String],
         interval: u32,

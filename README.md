@@ -19,7 +19,7 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 ## 왜 rex-monitor인가
 
 - **Rex 네이티브 전송.** 원격 Rex 서버 안에 숨김 셸 블록을 하나 만들고, 그 안의 bash probe가 `/proc`을 builtin으로 읽어 프레임을 냅니다. sshd, Python, node_exporter, sudo 모두 필요 없습니다.
-- **가볍게.** 로컬은 TUI 1개와 `rex do` 수집기 1개, 원격은 호스트당 bash 1개(GPU 호스트는 `nvidia-smi -lms` 1개)입니다. 정상 프레임 경로에서 fork를 하지 않는 것을 목표로 합니다. 일시정지하면 원격 부하가 0이 됩니다.
+- **가볍게.** 같은 사용자로 같은 호스트 목록과 갱신 주기를 지정한 로컬 탭들은 `rex do` 수집기 하나를 공유합니다. 다른 기기나 다른 설정으로 접속해도 같은 Rex 서버에서 실행 중인 숨김 probe를 재사용합니다. 원격 수집 주기는 먼저 실행한 probe를 따릅니다.
 - **고아 없음.** probe는 lease 안에 keepalive가 없으면 스스로 끝나고, 수집기는 TUI heartbeat가 멈추면 자기 세션을 지우고 끝납니다.
 - **사용자 세션 불가침.** `rex-monitor` 라벨이 아닌 세션에는 attach, 입력, 종료를 절대 하지 않습니다.
 - **보기 좋게.** 큰 세그먼트 숫자, braille 오로라 차트, PULSE 히트스트립, 히스테리시스가 있는 임계치 알림. 변화가 없으면 다시 그리지 않고 최대 15 fps입니다.
@@ -115,7 +115,7 @@ require("resource_monitor").setup({
 | `v` | 밀도: auto · full · compact · list |
 | `H` | PULSE 첫 메트릭 바꾸기 |
 | `/` | 호스트 이름 필터 |
-| `p` | 일시정지 (원격 probe 종료, 원격 부하 0) |
+| `p` | 현재 화면 일시정지 (다른 화면은 계속 갱신) |
 | `a` | 알림 확인 (배너 숨김) |
 | `t` `m` | 컬러/모노 테마 · 모션 켜기/끄기 |
 | `esc` `q` | 드릴다운 닫기 · 개요에서 `q`는 종료 |
@@ -136,6 +136,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 | `src/main.rs` | CLI, `--dump` |
 | `src/discovery.rs` | `rex hosts list --json` |
 | `src/collector.rs` | 자산 설치, `rex do` spawn·재시작, FIFO, ctl heartbeat |
+| `src/collector/share.rs` | 로컬 파일 잠금, Unix 소켓을 통한 구독과 수집기 재선출 |
 | `src/frame.rs` | probe 와이어 포맷 파서 |
 | `src/model.rs` | 델타, 링버퍼, 임계치 히스테리시스 |
 | `src/ui.rs`, `src/ui/` | 이벤트 루프와 렌더링 |
@@ -148,7 +149,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 `Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 태그와 `Cargo.toml` 버전이 다르면 릴리즈는 실패합니다. 이미 있는 태그를 다시 빌드하려면 Actions 탭에서 **Release** 워크플로를 수동 실행하고 태그를 입력합니다.

@@ -63,12 +63,15 @@ local function load_ctl(grace)
   end
 end
 
-local hosts = {}
+local hosts, seen_names = {}, {}
 for _, name in ipairs(names) do
-  hosts[#hosts + 1] = {
-    name = name, state = 'connecting', fails = 0, next_try = 0, seq = -1, still = 0,
-    since_poke = 0, mode = 'n', created = {}, gc_prev = {}, gc_at = 0, rev = nil,
-  }
+  if not seen_names[name] then
+    seen_names[name] = true
+    hosts[#hosts + 1] = {
+      name = name, state = 'connecting', fails = 0, next_try = 0, seq = -1, still = 0,
+      since_poke = 0, mode = 'n', created = {}, gc_prev = {}, gc_at = 0, rev = nil,
+    }
+  end
 end
 
 local function raw_call(h, method, params)
@@ -94,20 +97,40 @@ local function set_state(h, state, err)
   end
 end
 
-local function fail(h, err)
-  h.fails = h.fails + 1
-  if h.sid then raw_call(h, 'session.destroy', { session_id = h.sid }) end
-  h.sid, h.bid, h.seq = nil, nil, -1
-  local delay = math.min(60, 2 ^ math.min(h.fails, 6))
-  h.next_try = os.time() + delay + math.random() * delay * 0.2
-  set_state(h, 'offline', err)
-end
-
 local function list_of(r, key)
   if type(r) ~= 'table' then return nil end
   if type(r[key]) == 'table' then return r[key] end
   if r[1] ~= nil then return r end
   return {}
+end
+
+local function probe_block(b)
+  return b.label == PROBE_LABEL and (not b.placement or b.placement == 'detached')
+    and (not b.flavor or b.flavor == 'com.superlogical.terminal.shell')
+end
+
+local function release(h)
+  if h.sid and h.created[h.sid] then
+    local blocks = list_of(call(h, 'session.list_blocks', { session_id = h.sid }), 'blocks')
+    if blocks and (#blocks == 0 or (#blocks == 1 and probe_block(blocks[1])
+        and (blocks[1].block_id or blocks[1].id) == h.bid)) then
+      raw_call(h, 'session.destroy', { session_id = h.sid })
+    end
+    h.created[h.sid] = nil
+  elseif h.bid and h.mode == 'd' then
+    call(h, 'block.event', { session_id = h.sid, block_id = h.bid,
+      event = { type = 'paste', payload = { text = 'n\n' } } })
+  end
+  h.info, h.info_tries = nil, 0
+  h.sid, h.bid, h.seq, h.mode, h.still = nil, nil, -1, 'n', 0
+end
+
+local function fail(h, err)
+  h.fails = h.fails + 1
+  release(h)
+  local delay = math.min(60, 2 ^ math.min(h.fails, 6))
+  h.next_try = os.time() + delay + math.random() * delay * 0.2
+  set_state(h, 'offline', err)
 end
 
 local function last_seq(text)
@@ -125,10 +148,11 @@ local function fingerprint(h, sid)
   if #blocks == 0 then return 'empty' end
   local parts = {}
   for _, b in ipairs(blocks) do
-    if b.label ~= PROBE_LABEL then return nil end
+    if not probe_block(b) then return nil end
     local bid = b.block_id or b.id
     local r = bid and read_block(h, sid, bid)
-    parts[#parts + 1] = tostring(bid) .. '=' .. tostring(r and last_seq(r.content))
+    if not r or not last_seq(r.content) then return nil end
+    parts[#parts + 1] = tostring(bid) .. '=' .. tostring(last_seq(r.content))
   end
   table.sort(parts)
   return table.concat(parts, ',')
@@ -145,7 +169,9 @@ local function gc(h)
       local fp = fingerprint(h, sid)
       if fp then
         local prev = h.gc_prev[sid]
-        if prev and prev.fp == fp and now - prev.at >= GC_EVERY then
+        -- An owner may legitimately sample only once per minute.
+        local stale_after = fp == 'empty' and GC_EVERY or 90
+        if prev and prev.fp == fp and now - prev.at >= stale_after then
           raw_call(h, 'session.destroy', { session_id = sid })
         elseif prev and prev.fp == fp then
           seen[sid] = prev
@@ -185,6 +211,19 @@ local function read_frame(h)
     return true
   end
   if seq < h.seq then return nil, 'frame number went back' end
+  -- A late local subscriber needs the one-shot I/GI records as well.
+  if body:find('\nI ', 1, true) then
+    local info = {}
+    for line in body:gmatch('[^\r\n]+') do
+      if line:match('^G?I ') then info[#info + 1] = line end
+    end
+    h.info = table.concat(info, '\n')
+  elseif h.info then
+    body = body:gsub('\nEND ', function() return '\n' .. h.info .. '\nEND ' end, 1)
+  elseif not h.created[h.sid] and (h.info_tries or 0) < 3 then
+    h.info_tries = (h.info_tries or 0) + 1
+    send(h, 'i\n')
+  end
   h.seq, h.still, h.fails = seq, 0, 0
   set_state(h, 'online')
   emit({ t = 'frame', host = h.name, block = h.bid, body = body })
@@ -201,6 +240,51 @@ local function meta(h)
   end
 end
 
+-- A session is also a reservation. Recheck after creating one so simultaneous
+-- starters agree on the oldest Rex session before either starts a probe.
+local function subscribe(h)
+  local sessions, err = raw_call(h, 'session.list', {})
+  local list = list_of(sessions, 'sessions')
+  if not list then return nil, err or 'session list unavailable' end
+  local ids = {}
+  for _, s in ipairs(list) do
+    local id = s.session_id or s.id
+    if s.label == LABEL and id and (not h.sid or id < h.sid) then ids[#ids + 1] = id end
+  end
+  table.sort(ids)
+  local pending = false
+  for _, id in ipairs(ids) do
+    local attached = raw_call(h, 'session.attach', { session_id = id })
+    local blocks = attached and list_of(raw_call(h, 'session.list_blocks', { session_id = id }), 'blocks')
+    if not blocks or #blocks == 0 then
+      pending = true
+    else
+      for _, b in ipairs(blocks) do
+        if probe_block(b) then
+          pending = true
+          local bid = b.block_id or b.id
+          local r = bid and read_block(h, id, bid)
+          local body = r and r.content or ''
+          local seq = last_seq(body)
+          if seq and body:match('^%s*N (%d+)') == tostring(seq) and body:find('\nC ', 1, true)
+              and body:find('\nM ', 1, true) then
+            release(h)
+            h.sid, h.bid, h.lease = id, bid, lease
+            meta(h)
+            -- Ask for the one-shot host/GPU metadata without changing the owner's cadence.
+            send(h, 'i\n')
+            pcall(rex.sleep, 0.3)
+            read_frame(h)
+            return true
+          end
+        end
+      end
+    end
+  end
+  if pending then return nil, 'waiting for existing probe' end
+  return false
+end
+
 local function setup(h)
   if not h.srv then
     local ok, srv = pcall(rex.server, h.name)
@@ -209,11 +293,17 @@ local function setup(h)
   end
   set_state(h, 'connecting')
   if os.time() >= h.gc_at then gc(h) end
+  local joined, why = subscribe(h)
+  if joined then return end
+  if joined == nil then return fail(h, why) end
   if not h.sid then
     local s, err = raw_call(h, 'session.create', { label = LABEL })
     if not s or not s.session_id then return fail(h, err) end
     h.sid = s.session_id
     h.created[h.sid] = true
+    joined, why = subscribe(h)
+    if joined then return end
+    if joined == nil then return fail(h, why) end
     local ok, aerr = raw_call(h, 'session.attach', { session_id = h.sid })
     if not ok then return fail(h, aerr) end
   end
@@ -226,11 +316,6 @@ local function setup(h)
   read_frame(h)
 end
 
-local function release(h)
-  if h.sid then raw_call(h, 'session.destroy', { session_id = h.sid }) end
-  h.sid, h.bid, h.seq = nil, nil, -1
-end
-
 local function tick(h)
   if ctl.paused then
     if h.sid then release(h) end
@@ -240,17 +325,16 @@ local function tick(h)
   if not h.bid then return setup(h) end
   if os.time() >= h.gc_at then gc(h) end
   local ok, err = read_frame(h)
-  if not ok or h.still >= hung_after then
-    local old = h.bid
-    if not new_block(h) then return fail(h, err or 'probe stopped') end
-    if old == h.bid then return fail(h, 'block id reused') end
-    return
+  local limit = h.created[h.sid] and hung_after or math.max(hung_after, math.ceil(65 / interval))
+  if not ok or h.still >= limit then
+    -- Never add a second block beside a stalled or borrowed one.
+    return fail(h, err or 'probe stopped')
   end
   local want = (ctl.detail == h.name) and 'd' or 'n'
   h.since_poke = h.since_poke + 1
   if want ~= h.mode then
     if send(h, want .. '\n') then h.mode = want end
-  elseif h.since_poke >= keep_every then
+  elseif h.created[h.sid] and h.since_poke >= keep_every then
     send(h, '\n')
   end
 end
@@ -283,7 +367,7 @@ rex.every(interval, function()
       if not ok then fail(h, tostring(err)) end
       h.slow = h.bid ~= nil and os.time() - started >= interval
       local want_lease = h.slow and 3 * lease or lease
-      if h.bid and h.lease ~= want_lease then
+      if h.bid and h.created[h.sid] and h.lease ~= want_lease then
         if send(h, 'L' .. want_lease .. '\n') then h.lease = want_lease end
       end
     end

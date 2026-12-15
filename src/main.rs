@@ -126,7 +126,6 @@ async fn dump(args: &Args) -> Result<()> {
                         eprintln!("collector exited ({msg}), restarting");
                         continue;
                     }
-                    Event::Tick { .. } => col.beat(),
                     _ => {}
                 }
                 if let Some(i) = apply_event(&mut hosts, &ev, Instant::now()) {

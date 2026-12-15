@@ -581,7 +581,6 @@ pub async fn run(args: &Args) -> Result<()> {
                     dirty = true;
                 }
                 Some(Event::Tick { .. }) => {
-                    collector.beat();
                     app.last_tick = Some(SystemTime::now());
                     dirty = true;
                 }
