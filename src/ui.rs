@@ -466,7 +466,12 @@ fn write_snapshot(app: &App, now: Instant) {
         .collect();
     let dir = crate::collector::state_dir();
     let tmp = dir.join(format!(".snapshot.{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::json!({ "hosts": hosts }).to_string()).is_ok() {
+    let updated_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let snapshot = serde_json::json!({ "hosts": hosts, "updated_at": updated_at });
+    if std::fs::write(&tmp, snapshot.to_string()).is_ok() {
         let _ = std::fs::rename(&tmp, dir.join("snapshot.json"));
     }
 }

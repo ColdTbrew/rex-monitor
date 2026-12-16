@@ -1,61 +1,69 @@
 local M = {}
-
 local SHELL = "com.superlogical.terminal.shell"
 
-local function cache_path()
-  local home = os.getenv("HOME") or ""
-  local xdg = os.getenv("XDG_CACHE_HOME")
-  if xdg and xdg ~= "" then return xdg .. "/rex-monitor/snapshot.json" end
-  if rex.exec({ "uname" }).stdout:match("Darwin") then
-    return home .. "/Library/Caches/rex-monitor/snapshot.json"
-  end
-  return home .. "/.cache/rex-monitor/snapshot.json"
-end
-
 local function read_snapshot()
-  local f = io.open(cache_path(), "r")
-  if not f then return nil end
-  local s = f:read("*a")
+  local home = os.getenv("HOME") or ""
+  local cache = os.getenv("XDG_CACHE_HOME") or ""
+  if rex.exec({ "uname" }).stdout:match("Darwin") then
+    cache = home .. "/Library/Caches"
+  elseif cache:sub(1, 1) ~= "/" then
+    cache = home .. "/.cache"
+  end
+  local f = io.open(cache .. "/rex-monitor/snapshot.json", "r")
+  if not f then return end
+  local data = f:read("*a")
   f:close()
-  local ok, t = pcall(rex.json.decode, s)
-  if ok and type(t) == "table" then return t end
+  local ok, snap = pcall(rex.json.decode, data)
+  if ok and type(snap) == "table" and type(snap.hosts) == "table" then return snap end
 end
 
 local function pct(v)
-  if type(v) ~= "number" then return "  –" end
-  return string.format("%3d%%", math.floor(v + 0.5))
+  return type(v) == "number" and string.format("%.0f%%", v) or "–"
 end
 
-local function host_items(snap)
-  local items = {}
-  local by_name = {}
-  for _, h in ipairs((snap and snap.hosts) or {}) do by_name[h.name] = h end
-  for _, name in ipairs(rex.servers()) do
+local function host_items()
+  local snap = read_snapshot()
+  local age = snap and type(snap.updated_at) == "number" and os.time() - snap.updated_at
+  local fresh = age and age >= 0 and age <= 15
+  local by_name, items = {}, {}
+  for _, h in ipairs((snap and snap.hosts) or {}) do
+    if type(h) == "table" and type(h.name) == "string" then by_name[h.name] = h end
+  end
+  local hosts = rex.servers()
+  local function key(name)
+    return (name:lower():gsub("%d+", function(n) return string.format("%04d", #n) .. n end))
+  end
+  table.sort(hosts, function(a, b) return key(a) < key(b) end)
+  for _, name in ipairs(hosts) do
     local h = by_name[name]
-    local dot = (h and h.status == "online") and "●" or "○"
-    local detail = h and string.format("cpu%s  mem%s  gpu%s", pct(h.cpu), pct(h.mem), pct(h.gpu)) or "no data"
+    local dot = (fresh and h and h.status == "online") and "●" or "○"
+    local detail = "No data"
+    if h and fresh then
+      detail = string.format("CPU %s  MEM %s  GPU %s", pct(h.cpu), pct(h.mem), pct(h.gpu))
+    elseif h then
+      detail = age and age > 0 and string.format("Stale · %ds ago", age) or "Stale"
+    end
     items[#items + 1] = {
-      id = name,
-      title = dot .. " " .. name,
-      subtitle = h and h.summary or nil,
-      detail = detail,
-      icon = "server",
+      id = name, title = dot .. " " .. name, detail = detail,
+      subtitle = h and fresh and h.summary or nil,
     }
   end
   return items
 end
 
+local function select_session(s)
+  rex.client.queue("session.select", { session_id = s.session_id })
+end
+
 local function jump(name)
   local srv = rex.server(name)
-  local s, err = srv.call("session.create", { label = name })
-  if not s then error(err, 0) end
-  srv.call("session.attach", { session_id = s.session_id })
-  local _, werr = srv.call("session.new_window", {
-    session_id = s.session_id,
-    layout = rex.layout.block({ flavor = SHELL }),
+  -- Create the shell atomically so a failed launch leaves no empty session.
+  local session, err = srv.call("session.create", {
+    label = name,
+    initial_windows = {{ layout = rex.layout.block({ flavor = SHELL }) }},
   })
-  if werr then error(werr, 0) end
-  rex.client.queue("session.select", { session_id = s.session_id })
+  if not session then error(err, 0) end
+  select_session(session)
 end
 
 function M.setup(opts)
@@ -63,42 +71,53 @@ function M.setup(opts)
   local bin = opts.bin or "rex-monitor"
   local bounds = opts.bounds or { 0.06, 0.06, 0.88, 0.88 }
 
-  rex.action({
-    name = "rex_monitor_open",
-    title = "Resource Monitor",
-    keywords = { "monitor", "cpu", "gpu", "hosts" },
-    run = function(ctx)
-      local _, err = rex.session.new_layer({
-        bounds = bounds,
-        focus = true,
-        layout = rex.layout.block({ flavor = SHELL, options = { shell = "none", command = { bin } } }),
-      })
-      if err then error(err, 0) end
-    end,
-  })
+  local function open(ctx, floating)
+    -- A bound action can target a remote session. Never pass a local binary
+    -- path to its server. Start a dedicated session through the local CLI.
+    if ctx.server ~= nil or not ctx.session_id then
+      local result = rex.exec({
+        opts.rex or "rex", "new", "--window", "monitor", "--json", "--shell=none", "--", bin,
+      }, { env = { REX_SERVER = "", REX_BLOCK = "", REX_CLIENT = "" }, timeout = 15 })
+      if not result.ok then error(result.stderr, 0) end
+      return select_session(rex.json.decode(result.stdout))
+    end
+    local params = {
+      session_id = ctx.session_id, focus = true,
+      layout = rex.layout.block({ flavor = SHELL, options = { shell = "none", command = { bin } } }),
+    }
+    local result, err
+    if floating then
+      params.bounds = bounds
+      result, err = rex.session.new_layer(params)
+    else
+      params.window_label = "monitor"
+      result, err = rex.session.new_window(params)
+    end
+    if not result then error(err, 0) end
+    return result
+  end
 
   rex.action({
-    name = "rex_monitor_tab",
-    title = "Resource Monitor in a Tab",
-    run = function(ctx)
-      local _, err = rex.session.new_window({
-        window_label = "monitor",
-        layout = rex.layout.block({ flavor = SHELL, options = { shell = "none", command = { bin } } }),
-      })
-      if err then error(err, 0) end
-    end,
+    name = "rex_monitor_open", title = "Rex Monitor",
+    keywords = "monitor cpu gpu hosts dashboard",
+    run = function(ctx) return open(ctx, true) end,
   })
-
   rex.action({
-    name = "rex_monitor_pick",
-    title = "Jump to Host…",
-    run = function(ctx)
-      local name = rex.ui.pick({
-        title = "Jump to host",
-        placeholder = "Filter hosts",
-        items = host_items(read_snapshot()),
+    name = "rex_monitor_tab", title = "Rex Monitor in a Tab",
+    keywords = "monitor tab window",
+    run = function(ctx) return open(ctx, false) end,
+  })
+  rex.action({
+    name = "rex_monitor_pick", title = "Rex Monitor: Jump to Host…",
+    keywords = "monitor host shell",
+    run = function()
+      local items = host_items()
+      if #items == 0 then error("No hosts registered. See rex hosts add --help.", 0) end
+      local name, reason, detail = rex.ui.pick({
+        title = "Jump to host", placeholder = "Filter hosts", items = items,
       })
-      if name then jump(name) end
+      if name then return jump(name) end
+      if reason and reason ~= "cancelled" then error(detail or reason, 0) end
     end,
   })
 

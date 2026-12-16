@@ -110,23 +110,31 @@ CLI, 로컬 Lua 수집기, 원격 Bash 수집기는 하나의 릴리즈 번호�
 - 원격 수집기가 더 최신이면 로컬 대시보드가 GitHub 정식 릴리즈를 확인합니다. 업데이트를 끈 환경에서는 `rex-monitor --update`를 실행한 뒤 다시 시작하세요. `--dump`는 자동으로 업데이트하지 않으며 더 최신인 원격 버전을 만나면 오류로 종료합니다.
 - **v0.2.0 이하에서 처음 전환할 때** 기존 수집기는 버전 정보와 종료 요청을 지원하지 않습니다. 각 기기의 구형 CLI를 한 번 교체하고 기존 대시보드와 `--dump`를 종료해야 합니다. 기존 Rex 세션에 일반 셸이 같이 있다면 먼저 다른 세션으로 옮기세요. 기존 수집기가 사라지면 새 대시보드가 자동으로 연결을 재시도합니다.
 
-### Rex에 붙이기
+### Rex 플러그인 설치 및 사용
 
-`lua/resource_monitor.lua`를 Rex 설정 폴더에 두고 `~/.config/rex/init.lua`에서 불러옵니다.
+Rex의 [사용자 정의 액션](https://www.superlogical.com/rex/docs/customize/actions)으로 대시보드를 열려면 로컬에서 한 번 설치하세요. 터미널에서 `rex-monitor`만 실행할 때는 이 단계가 필요 없습니다. v0.3.1 이하에는 `rex` 하위 명령이 없으므로 먼저 플러그인을 지원하는 버전을 설치하세요.
 
-```lua
-require("resource_monitor").setup({
-  bin = os.getenv("HOME") .. "/.local/bin/rex-monitor",
-  keys = { open = "ctrl+b>m", pick = "ctrl+b>shift+m" },
-})
+```sh
+rex-monitor rex install
+rex-monitor rex status
 ```
 
-| 키 | 동작 |
-|---|---|
-| `ctrl+b` `m` | 플로팅 레이어로 대시보드 열기 |
-| `ctrl+b` `M` | 호스트 피커(`rex.ui.pick`)로 바로 새 셸 열기 |
+설치 후 Rex 커맨드 팔레트에서 `Rex Monitor`를 검색하거나 [단축키](https://www.superlogical.com/rex/docs/customize/key-sequences)를 순서대로 누릅니다. 예를 들어 `Ctrl+B`를 눌렀다 놓고 `M`을 누르면 대시보드가 열립니다.
 
-> 플러그인 API(`session.new_layer`, 키바인딩 문법)는 아직 실측 검증 전입니다. PLAN.md §3.3을 보세요.
+| 커맨드 팔레트 | 기본 단축키 | 동작 |
+|---|---|---|
+| Rex Monitor | `Ctrl+B` → `M` | 플로팅 레이어에서 대시보드 열기 |
+| Rex Monitor in a Tab | 없음 | 새 탭에서 대시보드 열기 |
+| Rex Monitor: Jump to Host… | `Ctrl+B` → `Shift+M` | 호스트를 선택해 새 셸 열기 |
+
+원격 세션에서 대시보드를 열면 로컬에 새 모니터링 세션을 만들고 그곳으로 이동합니다. 호스트 선택 목록은 대시보드가 마지막으로 저장한 수치를 사용하며 15초 이상 지난 값에는 경과 시간이 표시됩니다.
+
+설치 명령은 현재 실행 파일의 경로를 Rex 설정에 등록하고 설정 파일 옆의 `plugins/rex-monitor/init.lua`에 내장 Lua 코드를 설치합니다. 설정 파일은 `REX_CONFIG`, `$XDG_CONFIG_HOME/rex/init.lua`, `~/.config/rex/init.lua` 순으로 결정됩니다. 설정 검사나 적용에 실패하면 기존 파일을 복원합니다.
+
+- **단축키가 충돌하면** `rex keymap`으로 기존 바인딩을 확인하세요. 예전 가이드에 따라 `require("resource_monitor").setup(...)`을 직접 추가했다면 해당 호출을 제거하고 다시 설치하세요.
+- **액션이 보이지 않으면** `rex config check`로 설정 오류를 확인하고 `rex config reload` 후 `rex actions`에서 `rex_monitor_open`, `rex_monitor_tab`, `rex_monitor_pick`을 확인하세요.
+- **CLI를 업데이트하면** 설치한 플러그인도 함께 동기화됩니다. 실행 파일을 다른 경로로 옮겼다면 새 위치에서 `rex-monitor rex install`을 다시 실행하세요.
+- **연동만 제거하려면** `rex-monitor rex uninstall`을 실행하세요. CLI와 다른 Rex 설정은 그대로 유지됩니다.
 
 ### 키맵
 
@@ -167,6 +175,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 | `src/model.rs` | 델타, 링버퍼, 임계치 히스테리시스 |
 | `src/ui.rs`, `src/ui/` | 이벤트 루프와 렌더링 |
 | `lua/collector.lua` | 원격 세션·블록 수명주기, keepalive, GC |
+| `src/plugin.rs` | Rex 플러그인 설치, 상태 확인, 동기화, 제거 |
 | `lua/resource_monitor.lua` | Rex 플러그인 진입점 |
 | `probe/linux.sh` | 원격 bash lease probe |
 
@@ -175,7 +184,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 `Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
-git tag v0.3.1 && git push origin v0.3.1
+git tag v0.4.0 && git push origin v0.4.0
 ```
 
 태그와 `Cargo.toml` 버전이 다르면 릴리즈는 실패합니다. 이미 있는 태그를 다시 빌드하려면 Actions 탭에서 **Release** 워크플로를 수동 실행하고 태그를 입력합니다.

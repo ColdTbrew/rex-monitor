@@ -2,6 +2,7 @@ mod collector;
 mod discovery;
 mod frame;
 mod model;
+mod plugin;
 mod ui;
 mod update;
 
@@ -15,9 +16,12 @@ use tokio::sync::mpsc;
 #[derive(Parser, Debug)]
 #[command(
     version,
+    args_conflicts_with_subcommands = true,
     about = "Live resource monitor for the hosts of your Rex servers"
 )]
 pub struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     #[arg(
         long,
         value_delimiter = ',',
@@ -43,6 +47,16 @@ pub struct Args {
     /// Disable background updates for this dashboard
     #[arg(long)]
     pub no_auto_update: bool,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Manage Rex dashboard actions and shortcuts
+    #[command(subcommand)]
+    Rex(plugin::Action),
+    /// Invoked by the previous binary after a manual replacement.
+    #[command(hide = true)]
+    SyncPlugin,
 }
 
 pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<usize> {
@@ -181,11 +195,41 @@ async fn dump(args: &Args) -> Result<()> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    match args.command {
+        Some(Command::Rex(action)) => return plugin::run(action),
+        Some(Command::SyncPlugin) => return plugin::sync_if_installed(),
+        None => {}
+    }
     if args.update || args.check_update {
         return update::manual(args.update);
     }
     if args.dump {
         return dump(&args).await;
     }
+    // Background upgrades re-exec here. A config error must not disable the TUI.
+    if let Err(err) = plugin::sync_if_installed() {
+        eprintln!("Rex plugin sync failed: {err:#}. Check rex-monitor rex status");
+    }
     ui::run(&args).await
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_commands_are_separate_from_monitoring() {
+        for action in ["install", "status", "uninstall"] {
+            let args = Args::try_parse_from(["rex-monitor", "rex", action]).unwrap();
+            assert!(matches!(args.command, Some(Command::Rex(_))));
+        }
+        assert!(Args::try_parse_from(["rex-monitor", "rex"]).is_err());
+        assert!(Args::try_parse_from(["rex-monitor", "--dump", "rex", "install"]).is_err());
+        assert!(
+            Args::try_parse_from(["rex-monitor"])
+                .unwrap()
+                .command
+                .is_none()
+        );
+    }
 }

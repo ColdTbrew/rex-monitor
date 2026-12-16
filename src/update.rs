@@ -213,6 +213,16 @@ pub fn manual(install: bool) -> Result<()> {
             exe.unchanged()?;
             exe.install(&release, &v)?;
             println!("Installed rex-monitor {v}. Restart running dashboards to use it.");
+            // Only the newly installed executable contains the matching Lua module.
+            let status = Command::new(&exe.path)
+                .arg("sync-plugin")
+                .stdin(Stdio::null())
+                .status()
+                .context("CLI updated, but could not start Rex plugin sync")?;
+            ensure!(
+                status.success(),
+                "CLI updated, but Rex plugin sync failed. Run rex-monitor rex status"
+            );
         }
     }
     Ok(())

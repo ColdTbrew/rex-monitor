@@ -724,19 +724,27 @@ fn big(buf: &mut Buffer, x: u16, y: u16, v: Option<f64>, st: Style, pct_st: Styl
         put(buf, x, y + 1, "–", st, max);
         return;
     };
-    for (i, row) in glyph::digits(v.round() as u32).iter().enumerate() {
-        let end = put(buf, x, y + i as u16, row, st, max);
-        if i == 2 {
-            put(
-                buf,
-                end + 1,
-                y + 2,
-                "%",
-                pct_st,
-                max.saturating_sub(end - x + 1),
-            );
-        }
+    // Reserve the same units column through 9 → 10 and 99 → 100.
+    // In compact cards the leading 1 needs only a single stroke.
+    let n = v.round().clamp(0.0, 100.0) as u32;
+    let pct = max.min(13).saturating_sub(1);
+    let rows = if n == 100 && max < 13 {
+        ["█ █▀█ █▀█", "█ █ █ █ █", "▀ ▀▀▀ ▀▀▀"].map(String::from)
+    } else {
+        glyph::digits(n)
+    };
+    let offset = pct.saturating_sub(1 + w(&rows[0]));
+    for (i, row) in rows.iter().enumerate() {
+        put(
+            buf,
+            x + offset,
+            y + i as u16,
+            row,
+            st,
+            pct.saturating_sub(offset),
+        );
     }
+    put(buf, x + pct, y + 2, "%", pct_st, max.min(1));
 }
 
 fn card_chart(
@@ -958,10 +966,10 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
             };
             let label = if width >= 20 { "GPU " } else { "G" };
             p.add(&format!("{label}{} ", g.index), t.dim())
-                .add(&format!("{util:.0}%"), gpu_st)
+                .add(&format!("{util:3.0}%"), gpu_st)
                 .add(if width >= 20 { " VRAM " } else { " V " }, t.dim())
                 .add(
-                    &mem.map_or_else(|| "–".into(), |v| format!("{v:.0}%")),
+                    &mem.map_or_else(|| "   –".into(), |v| format!("{v:3.0}%")),
                     mem_st,
                 );
             1
@@ -2821,6 +2829,33 @@ fn draw_help(f: &mut Frame, t: &Theme, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_and_units_stay_put_across_digit_changes() {
+        for width in [11, 12, 13, 16, 28] {
+            let pct = width.min(13) - 1;
+            for n in [0, 9, 10, 32, 99, 100] {
+                let mut buf = Buffer::empty(Rect::new(0, 0, width + 1, 3));
+                big(
+                    &mut buf,
+                    0,
+                    0,
+                    Some(n as f64),
+                    Style::default(),
+                    Style::default(),
+                    width,
+                );
+                assert_eq!(buf[(pct, 2)].symbol(), "%");
+                for (y, row) in glyph::digits(n % 10).iter().enumerate() {
+                    let units: String = (pct - 4..pct - 1)
+                        .map(|x| buf[(x, y as u16)].symbol())
+                        .collect();
+                    assert_eq!(&units, row);
+                    assert_eq!(buf[(width, y as u16)].symbol(), " ");
+                }
+            }
+        }
+    }
 
     #[test]
     fn multi_gpu_cards_keep_device_histories_and_fit_two_columns() {

@@ -130,20 +130,19 @@ flowchart LR
 
 ### 3.3 Lua 플러그인 진입점 (`lua/resource_monitor.lua`)
 
-#### TODO — Rex 플러그인 연동 (보류)
+#### Rex 플러그인 연동
 
-- [ ] [Rex Lua API](https://www.superlogical.com/rex/docs/reference/lua)에 맞춰 `rex.action`의 `keywords`를 문자열로 수정한다. v0.3.0에서는 테이블을 전달해 Rex 1.0.1의 `rex config check`가 실패한다.
-- [ ] `rex-monitor rex install/status/uninstall`을 구현한다. 기존 설정을 보존하고 단축키 충돌을 검사한다. 설정 검증이나 재적용에 실패하면 원래 설정으로 복구한다.
-- [ ] CLI 업데이트 시 설치된 Lua 플러그인의 버전도 동기화한다.
-- [ ] 실제 Rex에서 커맨드 팔레트, 단축키, 플로팅 레이어, 새 탭, 호스트 선택 후 셸 이동을 검증한다. 원격 세션에 포커스가 있을 때도 실행 위치를 확인한다.
-- [ ] 설치·재설치·제거·복구 회귀 테스트를 추가하고 README에 검증된 사용법을 반영한다.
+- [x] [Rex Lua API](https://www.superlogical.com/rex/docs/reference/lua)에 맞춰 액션의 `keywords`를 문자열로 전달한다.
+- [x] `rex-monitor rex install/status/uninstall`으로 등록, 확인, 제거한다. 기존 설정과 단축키를 보존하고 설정 검사나 적용 실패 시 원본을 복원한다.
+- [x] CLI 업데이트 시 같은 실행 경로에 설치된 플러그인을 동기화한다.
+- [x] 설치·재설치·제거·복구와 Lua 액션 회귀 테스트를 추가하고 README에 사용법을 기록한다.
+- [x] Rex 1.0.1에서 액션 3개와 키 2개 등록, 플로팅과 새 탭의 4개 호스트 표시, s3 셸 생성을 확인했다. 원격 컨텍스트를 주입해 로컬에 대시보드가 열리는 것도 확인했다.
+- [ ] GUI에서 직접 단축키와 팔레트를 사용하고 원격 세션 포커스 및 피커 선택 후 화면 전환까지 확인한다.
 
-#### 설계
-`~/.config/rex/init.lua`에서 `dofile`/`require`로 로드한다. 아래의 `session.new_layer`(`bounds`/`focus`), `session.new_window`, 키바인딩 문법 `ctrl+b>m`, `rex config check && rex config reload`, 다른 호스트에 새 세션과 창을 여는 방법은 **모두 미검증**이다(Phase 1에서 `rex config --help`와 Lua 문서로 확인, §2.3).
-- `resource_monitor_open`(`ctrl+b>m`): 플로팅 레이어(`bounds = {x=0.08, y=0.08, w=0.84, h=0.84}, focus = true`)를 열고 그 안의 셸 블록에서 `rex-monitor --layer`를 **절대 경로**로 실행한다(`opts.bin` 기본값 `~/.cargo/bin/rex-monitor`). 모니터 블록은 **항상 로컬(home) 서버**에 만든다. 포커스된 세션이 원격 사용자 세션(예: s15의 `sparkling-meadow`)이면 그 세션에 레이어를 붙이면 macOS 바이너리가 원격에서 돌거나 사용자 세션에 블록이 추가된다. 그래서 로컬 레이어를 만들 수 없으면 로컬 창을 대신 열고, rex-monitor가 만들지 않은 세션에는 레이어·블록을 절대 추가하지 않는다. 레이어 폭이 78칸보다 작으면 TUI가 List 티어로 그린다(§10.3).
-- `resource_monitor_tab`(선택): 상시 모니터링용 로컬 창(`session.new_window`).
-- `resource_monitor_pick`(`ctrl+b>M`): **사용자별 캐시 파일**(`dirs::cache_dir()/rex-monitor/snapshot.json`, 즉 macOS는 `~/Library/Caches/rex-monitor/`, Linux는 `$XDG_CACHE_HOME` 또는 `~/.cache/rex-monitor/`)을 읽어 `rex.ui.pick`에 `● s2  cpu 87%  mem 78%` 형식으로 띄운다. `/tmp`는 쓰지 않는다(다중 사용자 노출과 정리 문제). 스냅샷이 15초보다 오래됐어도 피커는 즉시 열고, 캐시 값을 회색으로 경과 시간과 함께 보여 준다(`s2  cpu 87% · 3m ago`). 첫 항목은 `◆ open monitor`(`resource_monitor_open` 실행)다. 호스트 선택은 수집을 기다리지 않는다. 라이브 값은 탭 모드나 열린 레이어가 있을 때만 있다(TUI가 스냅샷을 쓰므로).
-- 피커에서 호스트를 고르면 `open_shell(host)`(§4.5 규칙 6–8)로 그 호스트에 **새 사용자 셸 세션**을 만들고 창을 연다. 기존 사용자 세션에는 attach하지 않는다.
+#### 동작
+
+- `rex_monitor_open`은 `Ctrl+B` → `M`으로 플로팅 레이어를 연다. `rex_monitor_tab`은 새 탭을 연다. 원격 세션에서 호출하면 로컬에 별도 세션을 만든다.
+- `rex_monitor_pick`은 `Ctrl+B` → `Shift+M`으로 등록된 호스트를 자연 정렬해 보여 준다. 사용자 캐시의 `rex-monitor/snapshot.json`에서 15초 이내의 수치를 읽고 오래된 값은 경과 시간으로 대체한다. 호스트를 고르면 해당 서버에 새 셸 세션을 만든다.
 
 ---
 
@@ -651,7 +650,7 @@ stateDiagram-v2
 | 행 | 내용 | 데이터 |
 |---|---|---|
 | 제목 | `▸`(선택) 이름 … 상태 글리프 + 단어 | 상태 머신 |
-| 1–4 | `CPU`/`MEM` 라벨 + 3×3 세그먼트 숫자(OK는 `fg`, WARN/CRIT은 상태색). 3자리(100)면 `%`를 뺀다 | `C` 델타, `M` |
+| 1–4 | `CPU`/`MEM` 라벨 + 3×3 세그먼트 숫자(OK는 `fg`, WARN/CRIT은 상태색). 일의 자리와 `%` 위치를 고정한다 | `C` 델타, `M` |
 | 5–6 | 2행 오로라 braille(68샘플) | 링버퍼 |
 | 7 | `usr/sys/iow` + `2m ┄┄ now` | `C` 필드 |
 | 8 | `MEM ▕1/8 게이지▏ used/total G` | `M` |
@@ -744,7 +743,7 @@ stateDiagram-v2
 |---|---|---|
 | `?` | 도움말 | 도움말 |
 | `q` / `Ctrl-C` | 종료(수집기가 자기 세션을 destroy. 실패해도 원격 probe는 lease 안에 스스로 끝남) | overview로 복귀(`q`) |
-| `esc` | 오버레이 닫기 → 필터 해제. 그 외엔 `--layer` 모드(`resource_monitor_open`이 켬)면 레이어를 닫고, 탭·단독 모드면 아무 동작 없음(실수 종료 방지) | overview로 복귀 |
+| `esc` | 오버레이 닫기 → 필터 해제. 그 외엔 `--layer` 모드(`rex_monitor_open`이 켬)면 레이어를 닫고, 탭·단독 모드면 아무 동작 없음(실수 종료 방지) | overview로 복귀 |
 | `←↑↓→` / `hjkl`, `1`–`9` | 그리드 이동, n번째 호스트로 점프 | `←→` 이전/다음 호스트, `↑↓` 행 이동 |
 | `⏎` / `Space` | zoom | |
 | `Tab` / `Shift-Tab` | | 다음/이전 호스트 |
@@ -866,7 +865,7 @@ rex-monitor/
 - [ ] `rex do` CLI를 `kill -9`했을 때 Lua 스크립트도 끝나는지: probe의 N이 더 오르지 않고 lease 안에 블록이 사라지는지. 스크립트가 CLI보다 오래 살면 EPIPE·heartbeat 종료로 막는다
 - [ ] stdout이 파이프일 때 `print`가 줄 단위로 나가는지(필요하면 flush)
 - [ ] 원격 Rex 재시작 후 복원된 `rex-monitor` 세션의 블록 상태(s15에서만, **사용자 승인 시**)
-- [ ] 로컬 플러그인 API(§2.3, §3.3): `session.new_layer`/`new_window`, 포커스가 원격 세션일 때 레이어 블록이 어느 서버에서 도는지, 키바인딩 문법, `rex config check/reload`, `open_shell`로 원격에 새 세션+창 열기
+- [ ] Rex GUI에서 원격 포커스와 피커 이동 확인(§3.3)
 
 **구현:**
 - [x] (코드 완료, 실측 전) `lua/collector.lua`: 세션/블록 수명주기, self-clocked 읽기 + keepalive, `(block_id, N)` 중복 제거, 빠른 시작, 호출 데드라인·느린 레인, §7.2 오류 매핑(409 1회 재attach, 걸린 probe 재생성), GC(§4.5 규칙 2–3), 백오프, pause 시 poke 중단 + destroy, ctl(nonce, heartbeat, EPIPE) 종료, `tick` 이벤트
@@ -899,11 +898,11 @@ rex-monitor/
 - [ ] Zoom 드릴다운(9행 차트 + 기준선, CORES, MEMORY 스택, TOP PROCESSES, GPU), 좁은 드릴다운(탭 1패널), `d`/`n` 요청 연동
 - [ ] 모션(롤, glow, 배너, zoom), `m`/`--motion`, mono 테마와 `t`, ASCII 글리프 세트, OSC 11 테마 감지, CPR 폭 측정, `--glyph-test`
 - [ ] collector 자기 비용 표시(§10.1-7), `config.toml`, `--plain`/`--snapshot-json`/`--gc`
-- [ ] 피커 `resource_monitor_pick`(캐시 회색 표시 + `◆ open monitor`), `open_shell`과 `o`
+- [ ] 피커 `rex_monitor_pick`(캐시 회색 표시 + `◆ open monitor`), `open_shell`과 `o`
 - 수용 기준: §8.2 목표 전부(TUI < 15 MB, < 0.5% CPU, 3대 120×35 렌더 p99 < 2 ms)
 
 ### Phase 4 — Rex 통합과 배포
-- [ ] `resource_monitor_tab`, 수집기 싱글턴 + 60초 linger(§4.4)
+- [ ] `rex_monitor_tab`, 수집기 싱글턴 + 60초 linger(§4.4)
 - [ ] `rex config check && rex config reload` 검증, 플로팅 레이어 E2E(§14.4)
 - [ ] README(설치 `cargo install --path .`, init.lua 예시, 세션 위생 규칙, 업그레이드 주의)
 - [ ] (선택, 범위 밖) SSH 폴백 `Transport`, `data.connect` 직접 연결 검토
