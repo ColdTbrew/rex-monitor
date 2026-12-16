@@ -74,3 +74,24 @@ bindings = {}
 plugin.setup({ keys = { open = false, pick = false, tab = "ctrl+t" } })
 assert(not bindings["ctrl+b>m"] and not bindings["ctrl+b>shift+m"] and bindings["ctrl+t"] == "rex_monitor_tab")
 print("ok   plugin actions, local and remote routing, snapshot freshness, bindings")
+
+-- Installed config actions may have an empty in-process registry.
+rex.servers = function() return {} end
+rex.exec = function(argv)
+  if argv[1] == "uname" then return {stdout = "Darwin"} end
+  assert(argv[1] == "/path/to/rex")
+  if argv[2] == "hosts" then return {ok=true, stdout="registry"} end
+  assert(argv[2] == "-S" and argv[3] == "s2" and argv[4] == "new")
+  return {ok=true, stdout="remote"}
+end
+rex.json.decode = function(s)
+  if s == "registry" then return {hosts={{host={label="s2"}},{host={label="s2"}}}} end
+  if s == "remote" then return {session_id="fallback-s2"} end
+  return snap
+end
+plugin.setup({rex="/path/to/rex"})
+events = {}
+actions.rex_monitor_pick()
+assert(#events[1][2] == 1 and events[1][2][1].id == "s2")
+assert(events[2][1] == "session.select" and events[2][2] == "fallback-s2")
+print("ok   installed action host discovery and shell fallback")

@@ -21,7 +21,7 @@ local function pct(v)
   return type(v) == "number" and string.format("%.0f%%", v) or "–"
 end
 
-local function host_items()
+local function host_items(cli)
   local snap = read_snapshot()
   local age = snap and type(snap.updated_at) == "number" and os.time() - snap.updated_at
   local fresh = age and age >= 0 and age <= 15
@@ -30,6 +30,19 @@ local function host_items()
     if type(h) == "table" and type(h.name) == "string" then by_name[h.name] = h end
   end
   local hosts = rex.servers()
+  -- Config actions can lack the server registry available to CLI scripts.
+  local fallback = #hosts == 0
+  if fallback then
+    local list = rex.exec({ cli, "hosts", "list", "--json" }, { timeout = 5 })
+    if not list.ok then error(list.stderr, 0) end
+    local seen = {}
+    for _, entry in ipairs(rex.json.decode(list.stdout).hosts or {}) do
+      local label = entry.host.label
+      if label ~= "" and not seen[label] then
+        hosts[#hosts + 1], seen[label] = label, true
+      end
+    end
+  end
   local function key(name)
     return (name:lower():gsub("%d+", function(n) return string.format("%04d", #n) .. n end))
   end
@@ -48,7 +61,7 @@ local function host_items()
       subtitle = h and fresh and h.summary or nil,
     }
   end
-  return items
+  return items, fallback
 end
 
 local function select_session(s)
@@ -111,11 +124,17 @@ function M.setup(opts)
     name = "rex_monitor_pick", title = "Rex Monitor: Jump to Host…",
     keywords = "monitor host shell",
     run = function()
-      local items = host_items()
+      local cli = opts.rex or "rex"
+      local items, fallback = host_items(cli)
       if #items == 0 then error("No hosts registered. See rex hosts add --help.", 0) end
       local name, reason, detail = rex.ui.pick({
         title = "Jump to host", placeholder = "Filter hosts", items = items,
       })
+      if name and fallback then
+        local result = rex.exec({ cli, "-S", name, "new", "--json" }, { timeout = 15 })
+        if not result.ok then error(result.stderr, 0) end
+        return select_session(rex.json.decode(result.stdout))
+      end
       if name then return jump(name) end
       if reason and reason ~= "cancelled" then error(detail or reason, 0) end
     end,
