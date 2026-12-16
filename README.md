@@ -10,11 +10,11 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 ![Rust](https://img.shields.io/badge/rust-2024-orange?logo=rust)
 ![Platforms](https://img.shields.io/badge/macOS%20·%20Linux-lightgrey)
 
-<img src="docs/screenshots/overview-120x35.png" alt="rex-monitor overview: 3 hosts with big digits, aurora charts, pulse heat strip and events" width="900">
+<img src="docs/screenshots/overview-168x51.png" alt="서버 3대의 사용률 곡선, GPU 4개의 개별 카드, PULSE와 이벤트" width="100%">
 
 </div>
 
-> 스크린샷은 `tests/fake-bin/rex`의 가짜 데이터로 실제 바이너리를 돌려 캡처한 화면입니다.
+> 스크린샷은 `rex-monitor v0.5.1`을 실행해 캡처했습니다. 그래프 변화를 보여 주기 위해 `tests/fake-bin/rex`의 모의 데이터에 주기적인 부하 변화를 추가하고 수집을 가속했습니다.
 
 ## 왜 rex-monitor인가
 
@@ -23,15 +23,15 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 - **고아 없음.** probe는 lease 안에 keepalive가 없으면 스스로 끝나고, 수집기는 TUI heartbeat가 멈추면 자기 세션을 지우고 끝납니다.
 - **사용자 세션 불가침.** `rex-monitor` 라벨이 아닌 세션에는 attach, 입력, 종료를 절대 하지 않습니다.
 - **멀티 GPU.** 큰 카드에서는 GPU별 사용률, VRAM 사용률, 그래프를 두 열로 표시합니다. GPU가 4개면 2×2로 배치하고, 공간이 부족하면 요약 표시로 전환합니다. PULSE는 서버별 평균 사용률을 보여 줍니다.
-- **보기 좋게.** 상단 카드의 실선 그래프는 높이에 따라 민트색에서 노란색, 코랄 핑크로 채워집니다. PULSE도 같은 색상표를 사용합니다. 공간이 충분하면 카드에 평균과 최고 사용률을 표시합니다. 변화가 없으면 다시 그리지 않고 최대 15 fps입니다.
+- **사용률 추이.** 상단 카드에는 배경을 채우지 않고 모서리가 둥근 실선을 그립니다. 사용률이 높아질수록 선이 청록색에서 골드, 코랄 레드로 바뀝니다. 공간이 충분하면 그래프 아래에 평균과 최고 사용률도 표시합니다. 하단 PULSE에서는 서버별 사용률을 파스텔 색상으로 비교할 수 있습니다.
 
 <table>
 <tr>
-<td width="62%"><img src="docs/screenshots/drilldown-s15.png" alt="drill-down view of one host"></td>
-<td width="38%"><img src="docs/screenshots/compact-80x24.png" alt="compact 80x24 layout"></td>
+<td width="62%"><img src="docs/screenshots/drilldown-s15.png" alt="s15 상세 화면의 CPU 이력, 코어별 부하, 메모리, 프로세스와 GPU 4개"></td>
+<td width="38%"><img src="docs/screenshots/compact-80x24.png" alt="80×24 터미널에서 서버 3대를 보여 주는 컴팩트 화면"></td>
 </tr>
 <tr>
-<td align="center"><sub>드릴다운: 5분 CPU 차트, 코어별 사용률, 메모리 구성, TOP 프로세스, GPU</sub></td>
+<td align="center"><sub>Enter로 선택한 서버의 CPU, 메모리, 프로세스와 GPU 확인</sub></td>
 <td align="center"><sub>80×24에서는 컴팩트 카드로 자동 전환</sub></td>
 </tr>
 </table>
@@ -184,7 +184,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 `Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
-git tag v0.5.1 && git push origin v0.5.1
+git tag v0.5.2 && git push origin v0.5.2
 ```
 
 태그와 `Cargo.toml` 버전이 다르면 릴리즈는 실패합니다. 이미 있는 태그를 다시 빌드하려면 Actions 탭에서 **Release** 워크플로를 수동 실행하고 태그를 입력합니다.

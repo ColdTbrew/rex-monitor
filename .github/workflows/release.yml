@@ -69,6 +69,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/rex-monitor" "dist/$name/"
           cp lua/resource_monitor.lua "dist/$name/lua/"
           cp README.md "dist/$name/"
+          mkdir -p "dist/$name/docs/screenshots"
+          cp docs/screenshots/*.png "dist/$name/docs/screenshots/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
