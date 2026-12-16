@@ -3,6 +3,7 @@ mod discovery;
 mod frame;
 mod model;
 mod ui;
+mod update;
 
 use anyhow::Result;
 use clap::Parser;
@@ -33,6 +34,15 @@ pub struct Args {
         help = "With --dump, stop after N samples per host"
     )]
     pub count: u32,
+    /// Check GitHub for a newer stable release and exit
+    #[arg(long, conflicts_with_all = ["update", "dump"])]
+    pub check_update: bool,
+    /// Verify and install the latest stable release, then exit
+    #[arg(long, conflicts_with_all = ["dump", "no_auto_update"])]
+    pub update: bool,
+    /// Disable background updates for this dashboard
+    #[arg(long)]
+    pub no_auto_update: bool,
 }
 
 pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<usize> {
@@ -113,6 +123,7 @@ async fn dump(args: &Args) -> Result<()> {
     let wanted = resolve_hosts(args).await;
     let col = Collector::spawn(&wanted, args.interval, tx)?;
     let mut hosts = Vec::new();
+    let mut failure = None;
     let mut samples: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let stop = terminated();
     tokio::pin!(stop);
@@ -121,7 +132,15 @@ async fn dump(args: &Args) -> Result<()> {
             ev = rx.recv() => {
                 let Some(ev) = ev else { break };
                 match &ev {
-                    Event::Fatal { err } => anyhow::bail!("collector: {err}"),
+                    Event::Fatal { err } => { failure = Some(err.clone()); break; }
+                    Event::Upgrade { version } => {
+                        failure = Some(format!("v{version} required. Run rex-monitor --update"));
+                        break;
+                    }
+                    Event::State { err: Some(err), .. } if err.starts_with("legacy probe:") => {
+                        failure = Some(err.clone());
+                        break;
+                    }
                     Event::Exited(msg) => {
                         eprintln!("collector exited ({msg}), restarting");
                         continue;
@@ -153,12 +172,18 @@ async fn dump(args: &Args) -> Result<()> {
         }
     }
     col.shutdown().await;
+    if let Some(err) = failure {
+        anyhow::bail!("collector: {err}");
+    }
     Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    if args.update || args.check_update {
+        return update::manual(args.update);
+    }
     if args.dump {
         return dump(&args).await;
     }

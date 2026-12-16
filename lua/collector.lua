@@ -1,5 +1,19 @@
 local args = rex.args or {}
 local LABEL, PROBE_LABEL = 'rex-monitor', 'rex-monitor-probe'
+local VERSION = args.monitor_version
+local function components(v)
+  return string.match(v or '', '^(%d+)%.(%d+)%.(%d+)$')
+end
+assert(components(VERSION), 'missing rex-monitor version')
+
+local function newer(a, b)
+  local x, y = {components(a)}, {components(b)}
+  for i = 1, 3 do
+    if tonumber(x[i]) ~= tonumber(y[i]) then return tonumber(x[i]) > tonumber(y[i]) end
+  end
+  return false
+end
+
 local interval = tonumber(args.interval) or 2
 local lease = math.max(6, 3 * interval)
 local keep_every = math.max(1, math.floor(lease / (2 * interval)))
@@ -109,15 +123,26 @@ local function probe_block(b)
     and (not b.flavor or b.flavor == 'com.superlogical.terminal.shell')
 end
 
+-- Rex can restore a detached probe as a login shell after reboot. Its label
+-- and screen may survive, but our bash -c process never has a login argv0.
+local function restored_shell(h, sid, bid)
+  local p = raw_call(h, 'block.method', {
+    session_id = sid, block_id = bid, method = 'process', args = {},
+  })
+  local child = p and p.child
+  return child and type(child.argv0) == 'string' and child.argv0:sub(1, 1) == '-'
+end
+
 local function release(h)
   if h.sid and h.created[h.sid] then
     local blocks = list_of(call(h, 'session.list_blocks', { session_id = h.sid }), 'blocks')
     if blocks and (#blocks == 0 or (#blocks == 1 and probe_block(blocks[1])
-        and (blocks[1].block_id or blocks[1].id) == h.bid)) then
+        and (blocks[1].block_id or blocks[1].id) == h.bid
+        and not restored_shell(h, h.sid, h.bid))) then
       raw_call(h, 'session.destroy', { session_id = h.sid })
     end
     h.created[h.sid] = nil
-  elseif h.bid and h.mode == 'd' then
+  elseif h.bid and h.mode == 'd' and not restored_shell(h, h.sid, h.bid) then
     call(h, 'block.event', { session_id = h.sid, block_id = h.bid,
       event = { type = 'paste', payload = { text = 'n\n' } } })
   end
@@ -125,9 +150,19 @@ local function release(h)
   h.sid, h.bid, h.seq, h.mode, h.still = nil, nil, -1, 'n', 0
 end
 
+local restart = false
 local function fail(h, err)
+  -- rex.server(name) is cached for the life of rex do. Let the Rust
+  -- supervisor replace that process once a previously live channel breaks.
+  if h.was_online and tostring(err):find('reading API control', 1, true) then
+    h.broken = (h.broken or 0) + 1
+    if h.broken >= 2 then restart = true end
+  else
+    h.broken = 0
+  end
   h.fails = h.fails + 1
   release(h)
+  h.srv = nil
   local delay = math.min(60, 2 ^ math.min(h.fails, 6))
   h.next_try = os.time() + delay + math.random() * delay * 0.2
   set_state(h, 'offline', err)
@@ -150,6 +185,7 @@ local function fingerprint(h, sid)
   for _, b in ipairs(blocks) do
     if not probe_block(b) then return nil end
     local bid = b.block_id or b.id
+    if bid and restored_shell(h, sid, bid) then return nil end
     local r = bid and read_block(h, sid, bid)
     if not r or not last_seq(r.content) then return nil end
     parts[#parts + 1] = tostring(bid) .. '=' .. tostring(last_seq(r.content))
@@ -194,10 +230,32 @@ end
 local function new_block(h)
   local b, err = call(h, 'session.new_block', {
     session_id = h.sid, flavor = 'com.superlogical.terminal.shell', label = PROBE_LABEL,
-    options = { shell = 'none', command = { 'bash', '-c', PROBE, 'rexmon', tostring(lease), tostring(interval) } },
+    options = { shell = 'none', command = { 'bash', '-c', PROBE, 'rexmon', tostring(lease), tostring(interval), VERSION } },
   })
   if not b or not b.block_id then return nil, err end
   h.bid, h.seq, h.still, h.mode, h.since_poke, h.lease = b.block_id, -1, 0, 'n', 0, lease
+  return true
+end
+
+-- Never send a frame from another release to this CLI. Only the owner
+-- retires a live probe. A requester waits for its reservation to disappear.
+local function compatible(h, body, sid, bid)
+  local remote, requested = body:match('^%s*N %d+ rm=(%S+) upgrade=(%S+)')
+  if not components(remote) then return nil, 'legacy probe: update and close old CLI' end
+  local newest = remote
+  if components(requested) and newer(requested, newest) then newest = requested end
+  if newer(newest, VERSION) then
+    h.required = newest
+    emit({ t = 'upgrade', version = newest })
+    return nil, 'update CLI to v' .. newest
+  end
+  if remote ~= VERSION then
+    if requested ~= VERSION and not h.created[sid] then
+      raw_call(h, 'block.event', { session_id = sid, block_id = bid,
+        event = { type = 'paste', payload = { text = 'upgrade=' .. VERSION .. '\n' } } })
+    end
+    return nil, 'waiting for probe v' .. VERSION
+  end
   return true
 end
 
@@ -210,6 +268,8 @@ local function read_frame(h)
     h.still = h.still + 1
     return true
   end
+  local matched, why = compatible(h, body, h.sid, h.bid)
+  if not matched then return nil, why end
   if seq < h.seq then return nil, 'frame number went back' end
   -- A late local subscriber needs the one-shot I/GI records as well.
   if body:find('\nI ', 1, true) then
@@ -224,6 +284,7 @@ local function read_frame(h)
     h.info_tries = (h.info_tries or 0) + 1
     send(h, 'i\n')
   end
+  h.was_online, h.broken = true, 0
   h.seq, h.still, h.fails = seq, 0, 0
   set_state(h, 'online')
   emit({ t = 'frame', host = h.name, block = h.bid, body = body })
@@ -260,22 +321,23 @@ local function subscribe(h)
       pending = true
     else
       for _, b in ipairs(blocks) do
-        if probe_block(b) then
+        local bid = b.block_id or b.id
+        if probe_block(b) and not (bid and restored_shell(h, id, bid)) then
           pending = true
-          local bid = b.block_id or b.id
           local r = bid and read_block(h, id, bid)
           local body = r and r.content or ''
           local seq = last_seq(body)
           if seq and body:match('^%s*N (%d+)') == tostring(seq) and body:find('\nC ', 1, true)
               and body:find('\nM ', 1, true) then
+            local matched, why = compatible(h, body, id, bid)
+            if not matched then return nil, why end
             release(h)
             h.sid, h.bid, h.lease = id, bid, lease
             meta(h)
             -- Ask for the one-shot host/GPU metadata without changing the owner's cadence.
             send(h, 'i\n')
             pcall(rex.sleep, 0.3)
-            read_frame(h)
-            return true
+            return read_frame(h)
           end
         end
       end
@@ -286,6 +348,10 @@ local function subscribe(h)
 end
 
 local function setup(h)
+  if h.required then
+    emit({ t = 'upgrade', version = h.required })
+    return fail(h, 'update CLI to v' .. h.required)
+  end
   if not h.srv then
     local ok, srv = pcall(rex.server, h.name)
     if not ok or not srv then return fail(h, 'unknown host: ' .. tostring(srv)) end
@@ -311,9 +377,11 @@ local function setup(h)
   local ok, err = new_block(h)
   if not ok then return fail(h, err) end
   pcall(rex.sleep, 0.3)
-  read_frame(h)
+  local received, reason = read_frame(h)
+  if not received then return fail(h, reason) end
   pcall(rex.sleep, 1.0)
-  read_frame(h)
+  received, reason = read_frame(h)
+  if not received then return fail(h, reason) end
 end
 
 local function tick(h)
@@ -371,7 +439,7 @@ rex.every(interval, function()
         if send(h, 'L' .. want_lease .. '\n') then h.lease = want_lease end
       end
     end
-    if gone then return shutdown() end
+    if gone or restart then return shutdown() end
   end
   seq = seq + 1
   emit({ t = 'tick', seq = seq })

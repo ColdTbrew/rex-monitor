@@ -1,4 +1,5 @@
 lease=${1:-6} iv=${2:-2} miss=0 first=1 n=-1 drill=0 dn=0 sendI=1 req= nl=$'\n'
+monitor_version=${3:?missing rex-monitor version} upgrade=-
 stty -echo 2>/dev/null
 exec 2>/dev/null
 nv_pid= nv_fd= nv_at=0 gi=
@@ -15,6 +16,8 @@ NVB=index,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw
 NVX=utilization.memory,power.limit,clocks.sm,clocks.max.sm
 NVQ=$NVB
 nv_start() {
+	nv_partial=
+	IFS=, read -ra nv_fields <<< "$NVQ"
 	eval 'coproc NVS { exec nvidia-smi --query-gpu=$NVQ --format=csv,noheader,nounits -lms 2000; }'
 	nv_pid=$NVS_PID nv_fd=${NVS[0]} nv_at=$SECONDS
 }
@@ -68,7 +71,7 @@ fi
 
 frame() {
 	n=$((n + 1))
-	local o=$'\e[H\e[2J\e[3J'"N $n $req$nl" ncpu=0 k= kn=0 c u ni s id io irq sirq st line ifc
+	local o=$'\e[H\e[2J\e[3J'"N $n rm=$monitor_version upgrade=$upgrade $req$nl" ncpu=0 k= kn=0 c u ni s id io irq sirq st line ifc
 	while read -r c u ni s id io irq sirq st _; do
 		case $c in
 		cpu) o+="C $u $ni $s $id $io $irq $sirq $st$nl" ;;
@@ -129,12 +132,27 @@ frame() {
 	done < /proc/vmstat
 	if [ -n "$nv_pid" ]; then
 		if kill -0 "$nv_pid" 2>/dev/null; then
-			local g
-			while IFS= read -t 0.05 -r -u "$nv_fd" g; do
+			local g idx
+			local -a fields
+			while :; do
+				# Timed reads can consume a prefix even when they time out.
+				g=
+				if ! IFS= read -t 0.05 -r -u "$nv_fd" g; then
+					nv_partial+=$g
+					break
+				fi
+				g=$nv_partial$g nv_partial=
 				g=${g// /} g=${g//0x000000000000/0x}
-				gpu[${g%%,*}]=$g gat[${g%%,*}]=$SECONDS
+				IFS=, read -ra fields <<< "$g"
+				(( ${#fields[@]} == ${#nv_fields[@]} )) || continue
+				idx=${fields[0]}
+				[[ $idx =~ ^(0|[1-9][0-9]*)$ ]] || continue
+				gpu[idx]=$g gat[idx]=$SECONDS
 			done
-			for i in "${!gpu[@]}"; do o+="G ${gpu[i]} $((SECONDS - gat[i]))$nl"; done
+			for i in "${!gpu[@]}"; do
+				(( SECONDS - gat[i] <= 10 )) || continue
+				o+="G ${gpu[i]} $((SECONDS - gat[i]))$nl"
+			done
 		else
 			o+="G! dead$nl"
 			if ((SECONDS - nv_at >= 60)); then
@@ -164,6 +182,7 @@ while :; do
 		req=${line//[^[:print:]]/}
 		for tok in $req; do
 			case $tok in
+			upgrade=*) [[ ${tok#upgrade=} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && upgrade=${tok#upgrade=} ;;
 			d) ((drill)) || dn=$((n + 1)); drill=1 ;;
 			n) drill=0 ;;
 			i) sendI=1 ;;

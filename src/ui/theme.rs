@@ -210,6 +210,20 @@ impl Theme {
         // Let the terminal choose a contrasting foreground on light and dark backgrounds.
         self.fgs(Color::Reset).add_modifier(Modifier::BOLD)
     }
+    pub fn headline(&self, level: Level, memory: bool) -> Style {
+        if level != Level::Ok || self.mono() {
+            return self.level(level);
+        }
+        let color = match (self.depth, memory) {
+            (Depth::True, false) => rgb(0x00877F),
+            (Depth::True, true) => rgb(0x7061CE),
+            (Depth::Ansi256, false) => Color::Indexed(30),
+            (Depth::Ansi256, true) => Color::Indexed(98),
+            (_, false) => Color::Cyan,
+            (_, true) => Color::Magenta,
+        };
+        self.value().fg(color)
+    }
     pub fn dim(&self) -> Style {
         self.fgs(self.dim)
     }
@@ -292,6 +306,12 @@ mod tests {
     fn normal_values_follow_the_terminal_foreground() {
         for depth in [Depth::True, Depth::Ansi256, Depth::Ansi16] {
             let t = Theme::with_depth(depth);
+            assert_ne!(
+                t.headline(Level::Ok, false).fg,
+                t.headline(Level::Ok, true).fg
+            );
+            assert_eq!(t.headline(Level::Warn, true), t.level(Level::Warn));
+            assert_eq!(t.headline(Level::Crit, false), t.level(Level::Crit));
             assert_eq!(t.level(Level::Ok).fg, Some(Color::Reset));
             assert_ne!(t.level(Level::Warn).fg, t.value().fg);
             assert_ne!(t.level(Level::Crit).fg, t.value().fg);

@@ -279,16 +279,22 @@ pub fn parse(body: &str) -> Option<Frame> {
             "G" => {
                 let (csv, age) = rest.split_once(' ').unwrap_or((rest, ""));
                 let c: Vec<&str> = csv.split(',').map(str::trim).collect();
-                if c.len() >= 4 {
+                // Older probes may cache a truncated CSV suffix as another GPU.
+                if matches!(c.len(), 4 | 6 | 12) {
                     if let Some(index) = num(c.first().copied()) {
+                        let util = num::<f32>(Some(c[1])).unwrap_or(0.0);
+                        let age_s = num(Some(age));
+                        if !(0.0..=100.0).contains(&util) || age_s.is_some_and(|age| age > 10) {
+                            continue;
+                        }
                         f.gpus.push(Gpu {
                             index,
-                            util: num(c.get(1).copied()).unwrap_or(0.0),
+                            util,
                             mem_used_mib: num(c.get(2).copied()).unwrap_or(0.0),
                             mem_total_mib: num(c.get(3).copied()).unwrap_or(0.0),
                             temp_c: num(c.get(4).copied()),
                             power_w: num(c.get(5).copied()),
-                            age_s: num(Some(age)),
+                            age_s,
                             mem_util: num(c.get(6).copied()),
                             power_limit_w: num(c.get(7).copied()),
                             sm_mhz: num(c.get(8).copied()),
@@ -433,6 +439,13 @@ mod tests {
     }
 
     #[test]
+    fn ignore_truncated_impossible_and_stale_gpu_rows() {
+        let f = parse("N 1 \nC 1 0 1 8\nG 0,99,13709,40960,48,134.49 0\nG 1,100,30028,40960,64,268.32 0\nG 3709,40960,44,62.43,0,250.00,1410,1410,0x0000,[N/A] 2496\nG 2,40960,1,2,3,4 0\nG 3,40,1,2,3,4 90\nG 4,1,2,3,4 0\nEND 1").unwrap();
+        assert_eq!(f.gpus.len(), 2);
+        assert_eq!(f.gpus[0].util + f.gpus[1].util, 199.0);
+    }
+
+    #[test]
     fn gpu_with_na_fields_and_dead_sampler() {
         let f = parse("N 1 \nC 1 0 1 8\nM 10 5 0 0 1 2\nL 1 2 3 7/5729\nG 1,5,100,1000,[N/A],[N/A] 0\nG 0,7,10,1000,40,50 3\nG! dead\nEND 1").unwrap();
         assert_eq!(f.gpus[0].index, 0);
@@ -484,7 +497,7 @@ mod tests {
         use std::process::{Command, Stdio};
         let probe = include_str!("../probe/linux.sh");
         let mut cmd = Command::new("bash");
-        cmd.args(["-c", probe, "rexmon", "3", "1"])
+        cmd.args(["-c", probe, "rexmon", "3", "1", env!("CARGO_PKG_VERSION")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if let Some(dir) = path {

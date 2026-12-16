@@ -28,6 +28,28 @@ pub enum Sort {
     Load,
 }
 
+fn host_order(a: &str, b: &str) -> std::cmp::Ordering {
+    // Compare digit runs by magnitude without parsing them into a bounded integer.
+    fn parts(name: &str) -> impl Iterator<Item = (usize, &[u8])> {
+        name.as_bytes()
+            .chunk_by(|x, y| x.is_ascii_digit() == y.is_ascii_digit())
+            .map(|part| {
+                if part[0].is_ascii_digit() {
+                    let first = part
+                        .iter()
+                        .position(|&c| c != b'0')
+                        .unwrap_or(part.len() - 1);
+                    (part.len() - first, &part[first..])
+                } else {
+                    (0, part)
+                }
+            })
+    }
+    parts(&a.to_ascii_lowercase())
+        .cmp(parts(&b.to_ascii_lowercase()))
+        .then(a.cmp(b))
+}
+
 impl Sort {
     fn next(self) -> Self {
         match self {
@@ -147,7 +169,7 @@ impl App {
         Self {
             hosts: Vec::new(),
             selected: 0,
-            sort: Sort::Alerts,
+            sort: Sort::Name,
             density: Density::Auto,
             heat: Heat::Cpu,
             filter: String::new(),
@@ -211,13 +233,15 @@ impl App {
         idx.sort_by(|&a, &b| {
             let (ha, hb) = (&self.hosts[a], &self.hosts[b]);
             match self.sort {
-                Sort::Name => ha.name.cmp(&hb.name),
+                Sort::Name => host_order(&ha.name, &hb.name),
                 Sort::Alerts => self
                     .rank(ha, now)
                     .cmp(&self.rank(hb, now))
                     .then(num(hb).total_cmp(&num(ha)))
-                    .then(ha.name.cmp(&hb.name)),
-                _ => num(hb).total_cmp(&num(ha)).then(ha.name.cmp(&hb.name)),
+                    .then_with(|| host_order(&ha.name, &hb.name)),
+                _ => num(hb)
+                    .total_cmp(&num(ha))
+                    .then_with(|| host_order(&ha.name, &hb.name)),
             }
         });
         idx
@@ -544,6 +568,8 @@ pub async fn run(args: &Args) -> Result<()> {
 
     let mut terminal = ratatui::try_init()?;
     let mut app = App::new(args.interval);
+    let mut updates = crate::update::background(args.no_auto_update);
+    let mut restart = None;
     let mut last_ctl = app.control();
     let mut fatal = None;
     let mut housekeeping = Instant::now() - Duration::from_secs(60);
@@ -575,6 +601,11 @@ pub async fn run(args: &Args) -> Result<()> {
         };
         tokio::select! {
             ev = rx.recv() => match ev {
+                Some(Event::Upgrade { version }) => {
+                    app.notify(format!("v{version} required · rex-monitor --update"));
+                    updates.request();
+                    dirty = true;
+                }
                 Some(Event::Fatal { err }) => { fatal = Some(err); break; }
                 Some(Event::Exited(msg)) => {
                     app.notify(format!("collector restarting: {msg}"));
@@ -596,6 +627,10 @@ pub async fn run(args: &Args) -> Result<()> {
                 }
                 None => break,
             },
+            Some(path) = updates.ready.recv() => {
+                restart = Some(path);
+                break;
+            }
             Some(ev) = krx.recv() => {
                 match ev {
                     TermEvent::Key(k) => app.key(k),
@@ -632,8 +667,23 @@ pub async fn run(args: &Args) -> Result<()> {
     }
     ratatui::restore();
     collector.shutdown().await;
+    if let Some(path) = restart {
+        use std::os::unix::process::CommandExt;
+        return Err(std::process::Command::new(path)
+            .args(std::env::args_os().skip(1))
+            .exec()
+            .into());
+    }
     if let Some(err) = fatal {
         anyhow::bail!("collector: {err}");
     }
     Ok(())
+}
+
+#[test]
+fn default_sort_is_natural_host_order() {
+    let mut app = App::new(2);
+    app.hosts = ["s15", "s6", "s3", "s2", "A1"].map(Host::new).into();
+    app.hosts[0].cpu_pct = Some(99.0);
+    assert_eq!(app.visible(), [4, 3, 2, 1, 0]);
 }

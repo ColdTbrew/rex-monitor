@@ -5,6 +5,7 @@ local lib = dofile(root .. '/tests/fake_rex_lib.lua')
 local encode, decode, new_server = lib.encode, lib.decode, lib.new_server
 
 local function run(opts)
+  opts.args.monitor_version = opts.args.monitor_version or '0.3.0'
   local servers = opts.servers
   local clock = 1000
   local events, stopped, tick_fn = {}, false, nil
@@ -197,6 +198,94 @@ scenarios.simultaneous_start = function()
   assert(live(a, 'rex-monitor') == 1)
   assert(count(ev, function(e) return e.t == 'frame' and e.block == 'p' end) > 0)
   for _, m in ipairs(a.calls) do assert(m ~= 'session.new_block') end
+end
+
+scenarios.newer_client_requests_handoff_before_starting = function()
+  local a = new_server()
+  local old = { label = 'rex-monitor-probe', version = '0.9.0', seq = 5, events = {} }
+  local sid = a.add_session('rex-monitor', { old = old })
+  local ev = run({ servers = { s2 = a }, ticks = 12,
+    args = { hosts = 's2', probe = probe, monitor_version = '0.10.0' },
+    before_tick = function(i)
+      if i == 3 then
+        assert(old.upgrade == '0.10.0' and #old.events == 1, 'one upgrade request')
+        assert(a.sessions[sid] and live(a, 'rex-monitor') == 1, 'must wait for the owner')
+        a.sessions[sid] = nil
+      end
+    end })
+  assert(live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' end) > 0)
+  for _, e in ipairs(ev) do
+    if e.t == 'frame' then assert(e.body:find('rm=0.10.0 ', 1, true)) end
+  end
+end
+
+scenarios.owner_retires_on_newer_request = function()
+  local a = new_server()
+  local ev = run({ servers = { s2 = a }, ticks = 10, args = { hosts = 's2', probe = probe },
+    before_tick = function(i)
+      if i == 2 then
+        for _, session in pairs(a.sessions) do
+          for _, b in pairs(session.blocks) do b.upgrade = '0.4.0' end
+        end
+      end
+    end })
+  assert(live(a, 'rex-monitor') == 0, 'old owner must not recreate after releasing')
+  assert(count(ev, function(e) return e.t == 'upgrade' and e.version == '0.4.0' end) > 0)
+end
+
+scenarios.older_client_does_not_downgrade = function()
+  local a = new_server()
+  local b = { label = 'rex-monitor-probe', version = '1.0.0', seq = 1, events = {} }
+  local sid = a.add_session('rex-monitor', { p = b })
+  local ev = run({ servers = { s2 = a }, ticks = 5, args = { hosts = 's2', probe = probe } })
+  assert(a.sessions[sid] and #b.events == 0 and live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' end) == 0)
+  assert(count(ev, function(e) return e.t == 'upgrade' and e.version == '1.0.0' end) > 0)
+end
+
+scenarios.legacy_probe_is_not_a_version_match = function()
+  local a = new_server()
+  local b = { label = 'rex-monitor-probe', legacy = true, seq = 1, events = {} }
+  local sid = a.add_session('rex-monitor', { p = b, user = {label = 'shell'} })
+  local ev = run({ servers = { s2 = a }, ticks = 6, args = { hosts = 's2', probe = probe } })
+  assert(a.sessions[sid].blocks.user and #b.events == 0 and live(a, 'rex-monitor') == 1)
+  assert(count(ev, function(e) return e.t == 'frame' end) == 0)
+  assert(count(ev, function(e) return e.err and e.err:find('legacy probe', 1, true) end) > 0)
+end
+
+scenarios.reboot_restores_shell_and_breaks_channel = function()
+  local a = new_server()
+  local call, broken = a.call, false
+  a.call = function(method, params)
+    if broken then return nil, 'reading API control: EOF' end
+    return call(method, params)
+  end
+  local opts = { servers = { s2 = a }, ticks = 10, args = { hosts = 's2', probe = probe } }
+  local restored, sid
+  opts.before_tick = function(i)
+    if i == 3 then
+      broken = true
+      sid = a.order[1]
+      restored = { label = 'rex-monitor-probe', argv0 = '-zsh', seq = 33, frozen = true, events = {} }
+      a.sessions[sid].blocks = { old = restored, user = { label = 'shell' } }
+    end
+  end
+  local _, stopped = run(opts)
+  assert(stopped, 'replace cached control channel')
+  broken, opts.before_tick = false, nil
+  local ev = run(opts)
+  assert(a.sessions[sid].blocks.user and #restored.events == 0)
+  assert(count(ev, function(e) return e.t == 'frame' and e.block ~= 'old' end) > 1)
+  assert(live(a, 'rex-monitor') == 2, 'one restored session and one live probe')
+end
+
+scenarios.restored_login_shell_survives_gc = function()
+  local a = new_server()
+  local b = { label = 'rex-monitor-probe', argv0 = '-bash', seq = 10, frozen = true, events = {} }
+  local id = a.add_session('rex-monitor', { old = b })
+  run({ servers = { s2 = a }, ticks = 65, args = { hosts = 's2', probe = probe } })
+  assert(a.sessions[id] and #b.events == 0 and live(a, 'rex-monitor') == 2)
 end
 
 local failed = 0

@@ -150,22 +150,26 @@ local function new_server(opts)
     if method == 'session.new_block' then
       srv.next_id = srv.next_id + 1
       local id = 'b' .. srv.next_id
-      s.blocks[id] = { label = p.label, seq = -1, cmd = p.options.command, events = {} }
+      s.blocks[id] = { label = p.label, seq = -1, version = p.options.command[7], cmd = p.options.command, events = {} }
       return { block_id = id }
     end
     local b = s.blocks[p.block_id]
     if not b then return nil, '404 not found: block' end
     if method == 'block.event' then
       local text = p.event.payload.text
+      b.events = b.events or {}
       b.events[#b.events + 1] = text
+      if text:match('^upgrade=') then b.upgrade = text:match('^upgrade=(%S+)') end
       if text:match('^d') then b.drill = true elseif text:match('^n') then b.drill = false end
       return {}
     end
     if method == 'block.method' then
+      if p.method == 'process' then return { child = { argv0 = b.argv0 or 'bash' } } end
       if not (srv.opts.hung and b.seq >= 0) and not b.frozen then b.seq = b.seq + 1 end
       local q = b.seq
-      if srv.opts.profile then return { content = srv.render(b, q) } end
-      return { content = string.format('N %d \nC %d 0 0 %d\nM 1000 400 0 0 0 0\nL 0.5 0.4 0.3 1/100\nU %d.00\nNET eth0 %d %d\nEND %d', q, 100 * q + 100, 300 * q + 300, 1000 + 2 * q, 5000 * q, 1000 * q, q) }
+      local header = b.legacy and '' or ('rm=' .. (b.version or '0.3.0') .. ' upgrade=' .. (b.upgrade or '-') .. ' ')
+      if srv.opts.profile then return { content = srv.render(b, q):gsub('^(N %d+ )', '%1' .. header) } end
+      return { content = string.format('N %d %s\nC %d 0 0 %d\nM 1000 400 0 0 0 0\nL 0.5 0.4 0.3 1/100\nU %d.00\nNET eth0 %d %d\nEND %d', q, header, 100 * q + 100, 300 * q + 300, 1000 + 2 * q, 5000 * q, 1000 * q, q) }
     end
     return nil, 'unknown method ' .. method
   end

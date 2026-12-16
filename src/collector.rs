@@ -43,6 +43,9 @@ pub enum Event {
     Fatal {
         err: String,
     },
+    Upgrade {
+        version: String,
+    },
     Bye,
     #[serde(skip)]
     Exited(String),
@@ -209,6 +212,7 @@ impl Launch {
             .arg(format!("ctl={}", self.ctl.display()))
             .arg(format!("events={}", self.fifo.display()))
             .arg(format!("nonce={}", self.nonce))
+            .arg(concat!("monitor_version=", env!("CARGO_PKG_VERSION")))
             .arg(format!("interval={}", self.interval));
         if !self.hosts.is_empty() {
             cmd.arg(format!("hosts={}", self.hosts.join(",")));

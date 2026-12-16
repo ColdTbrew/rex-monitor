@@ -267,9 +267,11 @@ fn draw_header(buf: &mut Buffer, app: &App, area: Rect, now: Instant) {
         y: area.y,
         end: area.right(),
     };
-    p.add("◆ ", t.accent())
-        .add("rex·monitor", t.value())
-        .add("  │  ", t.faint());
+    p.add("◆ ", t.accent()).add("rex·monitor", t.value());
+    if area.width >= 125 {
+        p.add(concat!(" v", env!("CARGO_PKG_VERSION")), t.dim());
+    }
+    p.add("  │  ", t.faint());
     if !narrow {
         p.add(&format!("{} hosts  ", app.hosts.len()), t.dim());
     }
@@ -923,14 +925,18 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
     let vst = if dim {
         t.dim()
     } else {
-        t.level(VRAM.level(vram.unwrap_or(0.0)))
+        t.headline(VRAM.level(vram.unwrap_or(0.0)), true)
     };
     big(
         buf,
         x,
         y,
         util,
-        if dim { t.dim() } else { t.value() },
+        if dim {
+            t.dim()
+        } else {
+            t.headline(Level::Ok, false)
+        },
         t.dim(),
         tw / 2,
     );
@@ -1096,7 +1102,11 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         x,
         y,
         cpu,
-        value_style(app, h, h.gates.cpu.level, now),
+        if live(app, h, now) {
+            t.headline(h.gates.cpu.level, false)
+        } else {
+            t.dim()
+        },
         t.dim(),
         tw / 2,
     );
@@ -1105,7 +1115,11 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         mx,
         y,
         mem,
-        value_style(app, h, h.gates.mem.level, now),
+        if live(app, h, now) {
+            t.headline(h.gates.mem.level, true)
+        } else {
+            t.dim()
+        },
         t.dim(),
         tw / 2,
     );
@@ -1295,7 +1309,11 @@ fn draw_compact_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: In
         x,
         r.y,
         util,
-        if dim { t.dim() } else { t.value() },
+        if dim {
+            t.dim()
+        } else {
+            t.headline(Level::Ok, false)
+        },
         t.dim(),
         11,
     );
@@ -1407,7 +1425,11 @@ fn draw_compact(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         x,
         r.y,
         cpu,
-        value_style(app, h, h.gates.cpu.level, now),
+        if live(app, h, now) {
+            t.headline(h.gates.cpu.level, false)
+        } else {
+            t.dim()
+        },
         t.dim(),
         11,
     );
@@ -2188,7 +2210,11 @@ fn draw_now_panel(f: &mut Frame, app: &App, h: &Host, r: Rect, now: Instant) {
         x + 1,
         inner.y + 1,
         cpu,
-        value_style(app, h, h.gates.cpu.level, now),
+        if live(app, h, now) {
+            t.headline(h.gates.cpu.level, false)
+        } else {
+            t.dim()
+        },
         t.dim(),
         tw,
     );

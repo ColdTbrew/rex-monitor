@@ -28,7 +28,10 @@ impl Collector {
         let mut hosts = hosts.to_vec();
         hosts.sort();
         hosts.dedup();
-        let key = hash8(&format!("v1/{interval}/{hosts:?}"));
+        let key = hash8(&format!(
+            "v2/{}/{interval}/{hosts:?}",
+            env!("CARGO_PKG_VERSION")
+        ));
         let dir = state_dir().join("ipc");
         std::fs::DirBuilder::new()
             .recursive(true)
