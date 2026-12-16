@@ -21,6 +21,7 @@ pub struct Theme {
     pub crit_bg: Color,
     lut: Vec<Color>,
     heat: Vec<Color>,
+    trace: Vec<Color>,
 }
 
 const STOPS: [(f64, u32); 5] = [
@@ -30,7 +31,15 @@ const STOPS: [(f64, u32); 5] = [
     (90.0, 0xFF7A59),
     (100.0, 0xFF4F86),
 ];
-// CPU and GPU utilization share this scale in cards and PULSE.
+// Stronger ink for narrow strokes, with the same hue progression as PULSE.
+const TRACE: [(f64, u32); 5] = [
+    (0.0, 0x158476),
+    (45.0, 0x389253),
+    (62.0, 0xB28212),
+    (82.0, 0xCE623C),
+    (100.0, 0xCE4162),
+];
+const TRACE_256: [(f64, u8); 5] = [(0.0, 30), (28.0, 35), (57.0, 136), (76.0, 166), (92.0, 161)];
 const HEAT: [(f64, u32); 7] = [
     (0.0, 0x66B99F),
     (28.0, 0x87CFB0),
@@ -178,6 +187,7 @@ impl Theme {
             off: pick(0x6B7385, 243, Color::DarkGray),
             crit_bg: pick(0x3A1020, 52, Color::Reset),
             lut: build_lut(depth, &STOPS, &STOPS_256),
+            trace: build_lut(depth, &TRACE, &TRACE_256),
             heat: build_lut(depth, &HEAT, &HEAT_256),
         }
     }
@@ -211,6 +221,13 @@ impl Theme {
             };
         }
         self.heat[pct.round().clamp(0.0, 100.0) as usize]
+    }
+
+    pub fn trace(&self, pct: f64) -> Color {
+        if self.depth == Depth::Ansi16 {
+            return self.heat(pct);
+        }
+        self.trace[pct.round().clamp(0.0, 100.0) as usize]
     }
 
     pub fn ramp(&self, v: f64) -> Color {

@@ -793,9 +793,6 @@ fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: 
     }
     let rows = area.height as usize;
     let trace = glyph::trace(&data, cols, rows);
-    // The whole plot shares a fixed 0–100% axis. Two colors per cell keep
-    // the fill smooth even on short cards, independent of each peak's height.
-    let mut below = vec![false; width];
     for (row, line) in trace.chunks_exact(cols).enumerate() {
         let level = 100.0 * (rows - 1 - row) as f64 / (rows - 1).max(1) as f64;
         let ink = if dim {
@@ -803,12 +800,10 @@ fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: 
         } else if t.mono() {
             Style::new()
         } else {
-            Style::new().fg(t.heat(level))
-        };
-        let band = (rows - 1 - row) * 2;
-        let shade =
-            |i: usize| t.heat(100.0 * i as f64 / (2 * rows).saturating_sub(3).max(1) as f64);
-        for (col, filled) in below.iter_mut().enumerate() {
+            Style::new().fg(t.trace(level))
+        }
+        .add_modifier(Modifier::BOLD);
+        for col in 0..width {
             let source = col.saturating_sub(left).min(cols - 1);
             let ch = match (col, line[source]) {
                 (c, '─' | '╯' | '╮') if c < left => '─',
@@ -819,11 +814,6 @@ fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: 
             let cell = &mut buf[(area.x + col as u16, area.y + row as u16)];
             if ch != ' ' {
                 cell.set_char(ch).set_style(ink);
-                *filled = true;
-            } else if *filled && !dim && !t.mono() {
-                cell.set_char('▀')
-                    .set_fg(shade(band + 1))
-                    .set_bg(shade(band));
             }
         }
     }
@@ -2910,7 +2900,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chart_fill_uses_absolute_height_across_different_peaks() {
+    fn chart_uses_bold_rounded_strokes_without_fill() {
         let mut app = App::new(2);
         app.theme = Theme::with_depth(super::super::theme::Depth::True);
         let mut history = Ring::default();
@@ -2919,14 +2909,15 @@ mod tests {
         let area = Rect::new(0, 0, 12, 10);
         let mut buf = Buffer::empty(area);
         card_chart(&mut buf, &app, &history, area, false);
-        assert_eq!(buf[(0, 1)].fg, app.theme.heat(100.0));
-        assert_eq!(buf[(0, 9)].bg, app.theme.heat(0.0));
-        assert_eq!(buf[(11, 1)].symbol(), " ");
-        for y in 6..10 {
-            let (a, b) = (&buf[(0, y)], &buf[(11, y)]);
-            assert_eq!(a.symbol(), "▀");
-            assert_eq!((a.fg, a.bg), (b.fg, b.bg));
-            assert_ne!(a.fg, a.bg);
+        assert_eq!(buf[(0, 0)].symbol(), "─");
+        assert_eq!(buf[(0, 0)].fg, app.theme.trace(100.0));
+        assert_eq!(buf[(11, 5)].symbol(), "─");
+        for cell in buf.content() {
+            assert_eq!(cell.bg, ratatui::style::Color::Reset);
+            assert!(" ─│╭╮╰╯".contains(cell.symbol()));
+            if cell.symbol() != " " {
+                assert!(cell.modifier.contains(Modifier::BOLD));
+            }
         }
     }
 
