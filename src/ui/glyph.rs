@@ -31,6 +31,48 @@ fn dots_for(v: f64, max: f64, levels: usize) -> usize {
         .clamp(1.0, levels as f64) as usize
 }
 
+/// Each column joins the incoming and outgoing heights with rounded corners.
+/// Keep every sample on a column boundary, including single-sample spikes.
+pub fn trace(samples: &[f64], cols: usize, rows: usize) -> Vec<char> {
+    let mut cells = vec![' '; cols * rows];
+    if samples.is_empty() || cols == 0 || rows == 0 {
+        return cells;
+    }
+    let samples = &samples[samples.len().saturating_sub(cols + 1)..];
+    let y_at =
+        |v: f64| ((100.0 - v.clamp(0.0, 100.0)) * (rows - 1) as f64 / 100.0).round() as usize;
+    let mut y = y_at(samples[0]);
+    if samples.len() == 1 {
+        cells[y * cols + cols - 1] = '─';
+        return cells;
+    }
+    let x_at = |i: usize| (i * cols).div_ceil(samples.len() - 1);
+    for (i, pair) in samples.windows(2).enumerate() {
+        let (start, end) = (x_at(i), x_at(i + 1));
+        for x in start..end {
+            let t = (x + 1 - start) as f64 / (end - start) as f64;
+            let ease = t * t * (3.0 - 2.0 * t);
+            let next = y_at(pair[0] + ease * (pair[1] - pair[0]));
+            if y == next {
+                cells[y * cols + x] = '─';
+            } else {
+                let (enter, exit) = if next < y {
+                    ('╯', '╭')
+                } else {
+                    ('╮', '╰')
+                };
+                cells[y * cols + x] = enter;
+                for r in y.min(next) + 1..y.max(next) {
+                    cells[r * cols + x] = '│';
+                }
+                cells[next * cols + x] = exit;
+            }
+            y = next;
+        }
+    }
+    cells
+}
+
 pub fn braille(samples: &[f64], cols: usize, rows: usize, max: f64) -> Vec<Vec<Cell>> {
     let need = cols * 2;
     let start = samples.len().saturating_sub(need);
@@ -174,6 +216,24 @@ pub fn short_version(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_preserves_endpoints_and_isolated_peaks() {
+        assert_eq!(trace(&[], 3, 1), vec![' '; 3]);
+        assert_eq!(trace(&[90.0], 3, 1), vec![' ', ' ', '─']);
+        assert_eq!(
+            trace(&[0.0, 100.0, 0.0], 2, 3).iter().collect::<String>(),
+            "╭╮││╯╰"
+        );
+        for cols in 3..60 {
+            let cells = trace(&[0.0, 100.0, 0.0], cols, 6);
+            assert!(cells[..cols].contains(&'╭'));
+            assert!(cells[..cols].contains(&'╮'));
+            assert_ne!(cells[5 * cols], ' ');
+            assert_ne!(cells[6 * cols - 1], ' ');
+            assert!(cells.iter().all(|c| " ─│╭╮╰╯".contains(*c)));
+        }
+    }
 
     #[test]
     fn braille_full_and_empty() {

@@ -544,17 +544,31 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect, now: Instant) {
     let n = vis.len() as u16;
     let mut grid_h = rows * ch + rows.saturating_sub(1);
     let mut ch = ch;
+    let mut panel_gap = 1;
     if tier == Tier::Full && area.width >= 90 {
-        // Reserve one label and one spacer per metric, plus borders and the time axis.
+        // Compact PULSE puts labels beside the rows, keeping all metrics visible.
         let metrics = if vis.iter().any(|&i| !app.hosts[i].gpus().is_empty()) {
             4
         } else {
             3
         };
-        let reserve = metrics * (n + 2) + 3;
-        let extra = (area.height.saturating_sub(grid_h + 1 + reserve) / rows).min(6);
+        let reserve = (metrics * (n + 1) + 2).max(3 * n + 8);
+        let target = (area.height / 2).min(area.height.saturating_sub(1 + reserve));
+        let extra = target.saturating_sub(grid_h) / rows;
         ch += extra;
         grid_h += rows * extra;
+        // Two GPU rows need 12 lines for labels, large digits and two-line
+        // charts. Borrow the blank separator before shrinking either chart.
+        if rows == 1
+            && ch == 19
+            && vis
+                .iter()
+                .any(|&i| matches!(app.hosts[i].gpus().len(), 3 | 4))
+        {
+            panel_gap = 0;
+            ch += 1;
+            grid_h += 1;
+        }
     }
     for (index, &i) in vis.iter().enumerate() {
         let (r, c) = (index as u16 / cols, index as u16 % cols);
@@ -580,8 +594,8 @@ fn draw_overview(f: &mut Frame, app: &App, area: Rect, now: Instant) {
         );
     }
     let rest = Rect {
-        y: area.y + grid_h + 1,
-        height: area.bottom().saturating_sub(area.y + grid_h + 1),
+        y: area.y + grid_h + panel_gap,
+        height: area.bottom().saturating_sub(area.y + grid_h + panel_gap),
         ..area
     };
     if tier == Tier::Full && rest.height >= 3 * n + 8 && rest.width >= 90 {
@@ -747,37 +761,83 @@ fn big(buf: &mut Buffer, x: u16, y: u16, v: Option<f64>, st: Style, pct_st: Styl
     put(buf, x + pct, y + 2, "%", pct_st, max.min(1));
 }
 
-fn card_chart(
-    buf: &mut Buffer,
-    app: &App,
-    history: &Ring,
-    mut area: Rect,
-    th: &Threshold,
-    dim: bool,
-) {
-    let mut guides: &[f64] = &[];
-    if area.height >= 5 && area.width >= 32 {
+fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: bool) {
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
+    let t = &app.theme;
+    let footer = area.height >= 6 && area.width >= 22;
+    if footer {
+        area.height -= 1;
+    }
+    let full = area;
+    let labels = area.height >= 5 && area.width >= 32;
+    if labels {
         for (row, label) in [
-            (0, "100┤"),
-            ((area.height - 1) / 2, " 50┤"),
-            (area.height - 1, "  0┤"),
+            (0, "100"),
+            ((area.height - 1) / 2, " 50"),
+            (area.height - 1, "  0"),
         ] {
-            put(buf, area.x, area.y + row, label, app.theme.dim(), 4);
+            put(buf, area.x, area.y + row, label, t.dim(), 3);
         }
         area.x += 4;
         area.width -= 4;
-        guides = &[100.0, 50.01, 0.01];
     }
-    aurora(
-        buf,
-        app,
-        &history.tail(area.width as usize * 2),
-        area,
-        100.0,
-        th,
-        dim,
-        guides,
-    );
+    // Leave a horizontal lead-in and a two-cell tail at the current value.
+    let width = area.width as usize;
+    let (left, right) = if width >= 8 { (1, 2) } else { (0, 0) };
+    let cols = width - left - right;
+    let data = history.tail(cols + 1);
+    if data.is_empty() {
+        return;
+    }
+    let rows = area.height as usize;
+    let trace = glyph::trace(&data, cols, rows);
+    // The whole plot shares a fixed 0–100% axis. Two colors per cell keep
+    // the fill smooth even on short cards, independent of each peak's height.
+    let mut below = vec![false; width];
+    for (row, line) in trace.chunks_exact(cols).enumerate() {
+        let level = 100.0 * (rows - 1 - row) as f64 / (rows - 1).max(1) as f64;
+        let ink = if dim {
+            t.dim()
+        } else if t.mono() {
+            Style::new()
+        } else {
+            Style::new().fg(t.heat(level))
+        };
+        let band = (rows - 1 - row) * 2;
+        let shade =
+            |i: usize| t.heat(100.0 * i as f64 / (2 * rows).saturating_sub(3).max(1) as f64);
+        for (col, filled) in below.iter_mut().enumerate() {
+            let source = col.saturating_sub(left).min(cols - 1);
+            let ch = match (col, line[source]) {
+                (c, '─' | '╯' | '╮') if c < left => '─',
+                (c, '─' | '╭' | '╰') if c >= left + cols => '─',
+                (c, _) if c < left || c >= left + cols => ' ',
+                (_, ch) => ch,
+            };
+            let cell = &mut buf[(area.x + col as u16, area.y + row as u16)];
+            if ch != ' ' {
+                cell.set_char(ch).set_style(ink);
+                *filled = true;
+            } else if *filled && !dim && !t.mono() {
+                cell.set_char('▀')
+                    .set_fg(shade(band + 1))
+                    .set_bg(shade(band));
+            }
+        }
+    }
+    if footer && data.len() >= 2 {
+        let avg = data.iter().sum::<f64>() / data.len() as f64;
+        let peak = data.iter().copied().fold(0.0, f64::max);
+        let elapsed = glyph::ago((data.len() - 1) as u64 * app.interval.as_secs());
+        let stats = format!("avg {avg:3.0}%  max {peak:3.0}%");
+        let y = full.bottom();
+        if w(&elapsed) + w(&stats) < full.width {
+            put(buf, full.x, y, &elapsed, t.dim(), full.width);
+        }
+        put_r(buf, full.right(), y, &stats, t.dim());
+    }
 }
 
 fn aurora(
@@ -925,6 +985,9 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
     }
     let rows = rows as u16;
     let t = &app.theme;
+    // Each reading needs 11 columns for a fixed-position 100% including
+    // the unit. Use the smaller tile for both sides to avoid mixed sizes.
+    let large = (area.width - 3) / 2 >= 22 && area.height / rows >= 5;
     let mid = area.x + area.width / 2;
     for y in area.y..area.bottom() {
         put(buf, mid, y, "│", t.dim(), 1);
@@ -950,7 +1013,7 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
         } else {
             t.headline(VRAM.level(mem.unwrap_or_default()), true)
         };
-        let header = if bottom - y >= 6 && area.width >= 56 {
+        let header = if large {
             let half = width / 2;
             put(buf, x, y, &format!("GPU {}", g.index), t.dim(), half);
             put(buf, x + half, y, "VRAM", t.dim(), width - half);
@@ -975,12 +1038,42 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
             1
         };
         if let Some(history) = h.hist.by_gpu.get(&g.index) {
+            let height = bottom - y - header;
+            if height <= 2 {
+                // Eighth-blocks preserve 16 levels in a two-line chart.
+                let samples = history.tail(width as usize);
+                let start = x + width - samples.len() as u16;
+                for (j, value) in samples.into_iter().enumerate() {
+                    let levels = height * 8;
+                    let filled = (value.clamp(0.0, 100.0) * levels as f64 / 100.0).round() as u16;
+                    for row in 0..height {
+                        let units = filled.saturating_sub(row * 8).min(8);
+                        if units == 0 && row > 0 {
+                            break;
+                        }
+                        let ch = if units == 0 {
+                            '▁'
+                        } else {
+                            glyph::BLOCKS[units as usize - 1]
+                        };
+                        let pct = 100.0 * (row * 8 + units) as f64 / levels as f64;
+                        let ink = if dim || t.mono() {
+                            gpu_st
+                        } else {
+                            Style::new().fg(t.heat(pct))
+                        };
+                        buf[(start + j as u16, bottom - 1 - row)]
+                            .set_char(ch)
+                            .set_style(ink);
+                    }
+                }
+                continue;
+            }
             card_chart(
                 buf,
                 app,
                 history,
                 Rect::new(x, y + header, width, bottom - y - header),
-                &NEUTRAL,
                 dim,
             );
         }
@@ -1031,7 +1124,6 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
             app,
             &h.hist.gpu,
             Rect::new(x, y, tw, chart_height),
-            &NEUTRAL,
             dim,
         );
         y += chart_height;
@@ -1214,7 +1306,6 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         app,
         &h.hist.cpu,
         Rect::new(x, y, tw, chart_height),
-        &CPU,
         dim,
     );
     y += chart_height;
@@ -1237,14 +1328,15 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
             t.text()
         },
     );
-    let span = tw as u64 * 2 * app.interval.as_secs();
-    put_r(
-        buf,
-        x + tw,
-        y,
-        &format!("{}m ┄┄ now", (span + 30) / 60),
-        t.faint(),
-    );
+    if chart_height < 6 {
+        let plot = tw - 3 - if chart_height >= 5 && tw >= 32 { 4 } else { 0 };
+        let count = h.hist.cpu.len().saturating_sub(1).min(plot as usize);
+        let elapsed = glyph::ago(count as u64 * app.interval.as_secs());
+        let range = format!("{elapsed} ── now");
+        if p.x + w(&range) < x + tw {
+            put_r(buf, x + tw, y, &range, t.dim());
+        }
+    }
     y += 1;
     let used = fr.mem_total_kb.saturating_sub(fr.mem_avail_kb);
     let right = format!("{}/{}G", glyph::gib(used), glyph::gib(fr.mem_total_kb));
@@ -1725,15 +1817,7 @@ fn draw_list(buf: &mut Buffer, app: &App, vis: &[usize], area: Rect, now: Instan
 
 fn heat_series(h: &Host, which: Heat, n: usize) -> (Vec<f64>, Option<String>) {
     match which {
-        Heat::Cpu => (
-            h.hist
-                .cpu
-                .tail(n)
-                .into_iter()
-                .map(|v| CPU.ramp(v))
-                .collect(),
-            h.cpu_pct.map(|v| format!("{v:.0}%")),
-        ),
+        Heat::Cpu => (h.hist.cpu.tail(n), h.cpu_pct.map(|v| format!("{v:.0}%"))),
         Heat::Mem => (
             h.hist
                 .mem
@@ -1752,15 +1836,7 @@ fn heat_series(h: &Host, which: Heat, n: usize) -> (Vec<f64>, Option<String>) {
                 .collect(),
             h.load_per_core().map(|v| format!("{v:.2}")),
         ),
-        Heat::Gpu => (
-            h.hist
-                .gpu
-                .tail(n)
-                .into_iter()
-                .map(|v| NEUTRAL.ramp(v))
-                .collect(),
-            h.gpu_avg().map(|v| format!("{v:.0}%")),
-        ),
+        Heat::Gpu => (h.hist.gpu.tail(n), h.gpu_avg().map(|v| format!("{v:.0}%"))),
     }
 }
 
@@ -1792,7 +1868,7 @@ fn heat_row(
         let (s, st) = if t.mono() {
             (Theme::shade(*v).to_string(), Style::new())
         } else {
-            (" ".to_string(), Style::new().bg(t.ramp(*v)))
+            (" ".to_string(), Style::new().bg(t.heat(*v)))
         };
         buf.set_string(x + (pad + i) as u16, y, s, st);
     }
@@ -1827,7 +1903,11 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
         .max()
         .unwrap_or(3)
         + 2;
-    let strip = area.width.saturating_sub(name_w + 4 + 7);
+    let any_gpu = vis.iter().any(|&i| !app.hosts[i].gpus().is_empty());
+    let metrics = if any_gpu { 4 } else { 3 };
+    let inline = area.height < metrics * (vis.len() as u16 + 1) + 3;
+    let gutter = if inline { 10 } else { 0 };
+    let strip = area.width.saturating_sub(name_w + 4 + 7 + gutter);
     let mins = (strip as u64 * app.interval.as_secs()).div_ceil(60);
     let metric = heat_label(app.heat);
     let block = panel(
@@ -1838,8 +1918,7 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
     let inner = block.inner(area);
     block.render(area, f.buffer_mut());
     let buf = f.buffer_mut();
-    let x = inner.x + 1;
-    let any_gpu = vis.iter().any(|&i| !app.hosts[i].gpus().is_empty());
+    let x = inner.x + 1 + gutter;
     let order: Vec<Heat> = std::iter::once(app.heat)
         .chain([Heat::Cpu, Heat::Gpu, Heat::Mem, Heat::Load])
         .filter(|&m| m != Heat::Gpu || any_gpu)
@@ -1849,14 +1928,14 @@ fn draw_pulse(f: &mut Frame, app: &App, vis: &[usize], area: Rect) {
             }
             v
         });
-    let group_h = vis.len() as u16 + 2;
-    let groups = (inner.height / group_h).min(order.len() as u16);
+    let group_h = vis.len() as u16 + u16::from(!inline);
+    let available = inner.height.saturating_sub(1);
+    let groups = (available / group_h).min(order.len() as u16);
     for (idx, which) in order.into_iter().take(groups as usize).enumerate() {
-        let mut y =
-            inner.y + idx as u16 * (inner.height - group_h) / groups.saturating_sub(1).max(1);
+        let mut y = inner.y + idx as u16 * (available - group_h) / groups.saturating_sub(1).max(1);
         let label = heat_label(which);
-        put(buf, x, y, label, t.dim(), inner.width);
-        y += 1;
+        put(buf, x - gutter, y, label, t.dim(), inner.width);
+        y += u16::from(!inline);
         for (n, &i) in vis.iter().enumerate() {
             if y + 1 >= inner.bottom() {
                 break;
@@ -2831,6 +2910,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chart_fill_uses_absolute_height_across_different_peaks() {
+        let mut app = App::new(2);
+        app.theme = Theme::with_depth(super::super::theme::Depth::True);
+        let mut history = Ring::default();
+        history.push(100.0);
+        history.push(50.0);
+        let area = Rect::new(0, 0, 12, 10);
+        let mut buf = Buffer::empty(area);
+        card_chart(&mut buf, &app, &history, area, false);
+        assert_eq!(buf[(0, 1)].fg, app.theme.heat(100.0));
+        assert_eq!(buf[(0, 9)].bg, app.theme.heat(0.0));
+        assert_eq!(buf[(11, 1)].symbol(), " ");
+        for y in 6..10 {
+            let (a, b) = (&buf[(0, y)], &buf[(11, y)]);
+            assert_eq!(a.symbol(), "▀");
+            assert_eq!((a.fg, a.bg), (b.fg, b.bg));
+            assert_ne!(a.fg, a.bg);
+        }
+    }
+
+    #[test]
+    fn chart_caps_and_summary_use_the_visible_readings() {
+        let mut app = App::new(2);
+        app.theme = Theme::with_depth(super::super::theme::Depth::True);
+        let mut history = Ring::default();
+        for value in [0.0, 50.0, 100.0] {
+            history.push(value);
+        }
+        let area = Rect::new(1, 2, 24, 7);
+        let mut buf = Buffer::empty(area);
+        card_chart(&mut buf, &app, &history, area, false);
+        assert_eq!(buf[(1, 7)].symbol(), "─");
+        assert_eq!(buf[(24, 2)].symbol(), "─");
+        assert_ne!(buf[(1, 7)].fg, buf[(24, 2)].fg);
+        let footer: String = (1..25).map(|x| buf[(x, 8)].symbol()).collect();
+        assert!(footer.starts_with("4s") && footer.ends_with("avg  50%  max 100%"));
+    }
+
+    #[test]
     fn percent_and_units_stay_put_across_digit_changes() {
         for width in [11, 12, 13, 16, 28] {
             let pct = width.min(13) - 1;
@@ -2871,8 +2989,8 @@ mod tests {
                 Instant::now(),
             );
             assert_eq!(h.hist.by_gpu[&1].last(), Some(99.0));
-            for width in [34, 45, 55, 56, 57, 80] {
-                for height in [6, 11, 12, 15] {
+            for width in [34, 45, 46, 47, 48, 49, 55, 56, 57, 80] {
+                for height in [6, 10, 11, 12, 15] {
                     let area = Rect::new(1, 2, width, height);
                     let mut buf = Buffer::empty(area);
                     assert!(gpu_grid(&mut buf, &app, &h, area, false));
@@ -2880,9 +2998,52 @@ mod tests {
                     for id in 0..n {
                         let prefix = if width < 44 { "G" } else { "GPU " };
                         assert!(text.contains(&format!("{prefix}{id}")), "{text}");
+                        if width >= 47 && height >= 5 * (n / 2) {
+                            let y = area.y + (id / 2) * height / (n / 2);
+                            let mid = area.x + width / 2;
+                            let (x, end) = if id % 2 == 0 {
+                                (area.x, mid - 1)
+                            } else {
+                                (mid + 2, area.right())
+                            };
+                            let digits: String =
+                                (x..end).map(|col| buf[(col, y + 3)].symbol()).collect();
+                            assert_eq!(digits.matches('%').count(), 2);
+                            assert!(digits.contains('▀'));
+                            assert_eq!(buf[(mid, y + 3)].symbol(), "│");
+                        }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn overview_gives_graphs_room_and_keeps_all_four_pulse_groups() {
+        let mut app = App::new(2);
+        for name in ["s2", "s3", "s6", "s15"] {
+            let mut h = Host::new(name);
+            h.apply(
+                crate::frame::parse("N 1 \nC 1 0 1 8\nG 0,45,80,100 0\nEND 1").unwrap(),
+                Instant::now(),
+            );
+            app.hosts.push(h);
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(218, 45)).unwrap();
+        let frame = terminal.draw(|f| draw(f, &app, Instant::now())).unwrap();
+        let lines: Vec<String> = frame
+            .buffer
+            .content
+            .chunks(218)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        let start = lines.iter().position(|s| s.contains("PULSE")).unwrap();
+        assert!(start >= 21);
+        for (i, name) in ["cpu", "gpu", "mem", "load/core"].iter().enumerate() {
+            let line = start + 1 + 5 * i;
+            assert!(lines[line].contains(name), "{}", lines[line]);
+            assert!(lines[line + 3].contains("s15"));
         }
     }
 

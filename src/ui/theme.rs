@@ -20,6 +20,7 @@ pub struct Theme {
     pub off: Color,
     pub crit_bg: Color,
     lut: Vec<Color>,
+    heat: Vec<Color>,
 }
 
 const STOPS: [(f64, u32); 5] = [
@@ -28,6 +29,25 @@ const STOPS: [(f64, u32); 5] = [
     (75.0, 0xF2B84B),
     (90.0, 0xFF7A59),
     (100.0, 0xFF4F86),
+];
+// CPU and GPU utilization share this scale in cards and PULSE.
+const HEAT: [(f64, u32); 7] = [
+    (0.0, 0x66B99F),
+    (28.0, 0x87CFB0),
+    (48.0, 0xADDDAE),
+    (62.0, 0xF0DC94),
+    (69.0, 0xFFDB9F),
+    (84.0, 0xF7A6A1),
+    (100.0, 0xE77E92),
+];
+const HEAT_256: [(f64, u8); 7] = [
+    (0.0, 72),
+    (25.0, 115),
+    (42.0, 151),
+    (57.0, 186),
+    (65.0, 223),
+    (76.0, 217),
+    (92.0, 211),
 ];
 const STOPS_256: [(f64, u8); 5] = [
     (0.0, 23),
@@ -82,23 +102,23 @@ fn rgb(hex: u32) -> Color {
     Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-fn build_lut(depth: Depth) -> Vec<Color> {
+fn build_lut(depth: Depth, stops: &[(f64, u32)], indexed: &[(f64, u8)]) -> Vec<Color> {
     (0..=100)
         .map(|i| {
             let v = i as f64;
             match depth {
                 Depth::True => {
-                    let k = STOPS
+                    let k = stops
                         .windows(2)
                         .position(|w| v <= w[1].0)
-                        .unwrap_or(STOPS.len() - 2);
-                    let (a, b) = (STOPS[k], STOPS[k + 1]);
+                        .unwrap_or(stops.len() - 2);
+                    let (a, b) = (stops[k], stops[k + 1]);
                     let t = (v - a.0) / (b.0 - a.0);
                     let (x, y) = (to_oklab(a.1), to_oklab(b.1));
                     from_oklab([0, 1, 2].map(|j| x[j] + (y[j] - x[j]) * t))
                 }
                 Depth::Ansi256 => Color::Indexed(
-                    STOPS_256
+                    indexed
                         .iter()
                         .rev()
                         .find(|s| v >= s.0)
@@ -157,7 +177,8 @@ impl Theme {
             accent2: pick(0x5FD4E8, 80, Color::Cyan),
             off: pick(0x6B7385, 243, Color::DarkGray),
             crit_bg: pick(0x3A1020, 52, Color::Reset),
-            lut: build_lut(depth),
+            lut: build_lut(depth, &STOPS, &STOPS_256),
+            heat: build_lut(depth, &HEAT, &HEAT_256),
         }
     }
 
@@ -179,6 +200,17 @@ impl Theme {
 
     pub fn mono(&self) -> bool {
         self.depth == Depth::Mono
+    }
+
+    pub fn heat(&self, pct: f64) -> Color {
+        if self.depth == Depth::Ansi16 {
+            return match pct {
+                v if v < 57.0 => Color::Green,
+                v if v < 76.0 => Color::Yellow,
+                _ => Color::Red,
+            };
+        }
+        self.heat[pct.round().clamp(0.0, 100.0) as usize]
     }
 
     pub fn ramp(&self, v: f64) -> Color {
@@ -215,8 +247,8 @@ impl Theme {
             return self.level(level);
         }
         let color = match (self.depth, memory) {
-            (Depth::True, false) => rgb(0x00877F),
-            (Depth::True, true) => rgb(0x7061CE),
+            (Depth::True, false) => rgb(0x308A82),
+            (Depth::True, true) => rgb(0x806ABA),
             (Depth::Ansi256, false) => Color::Indexed(30),
             (Depth::Ansi256, true) => Color::Indexed(98),
             (_, false) => Color::Cyan,
@@ -316,6 +348,18 @@ mod tests {
             assert_ne!(t.level(Level::Warn).fg, t.value().fg);
             assert_ne!(t.level(Level::Crit).fg, t.value().fg);
         }
+    }
+
+    #[test]
+    fn pastel_heat_colors_keep_green_gold_and_red_in_order() {
+        let theme = Theme::with_depth(Depth::True);
+        for (level, color) in HEAT {
+            assert_eq!(theme.heat(level), rgb(color));
+        }
+        let ansi = Theme::with_depth(Depth::Ansi16);
+        assert_eq!(ansi.heat(10.0), Color::Green);
+        assert_eq!(ansi.heat(65.0), Color::Yellow);
+        assert_eq!(ansi.heat(95.0), Color::Red);
     }
 
     #[test]
