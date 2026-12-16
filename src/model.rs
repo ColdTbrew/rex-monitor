@@ -172,6 +172,7 @@ pub struct History {
     pub mem: Ring,
     pub load_pc: Ring,
     pub gpu: Ring,
+    pub by_gpu: std::collections::BTreeMap<u32, Ring>,
     pub rx: Ring,
     pub tx: Ring,
 }
@@ -580,6 +581,16 @@ impl Host {
             self.mounts = m;
         }
         self.track_gpu_work(&mut f);
+        self.hist
+            .by_gpu
+            .retain(|id, _| f.gpus.iter().any(|g| g.index == *id));
+        for g in &f.gpus {
+            self.hist
+                .by_gpu
+                .entry(g.index)
+                .or_default()
+                .push(g.util as f64);
+        }
         if f.cores.is_empty() {
             if let Some(p) = &mut self.frame {
                 f.cores = std::mem::take(&mut p.cores);

@@ -22,6 +22,7 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 - **가볍게.** 같은 사용자와 CLI 버전으로 같은 호스트 목록과 갱신 주기를 지정한 로컬 탭들은 `rex do` 수집기 하나를 공유합니다. 다른 기기나 다른 설정으로 접속해도 같은 Rex 서버에서 동일 버전의 숨김 probe를 재사용합니다. 원격 수집 주기는 먼저 실행한 probe를 따릅니다.
 - **고아 없음.** probe는 lease 안에 keepalive가 없으면 스스로 끝나고, 수집기는 TUI heartbeat가 멈추면 자기 세션을 지우고 끝납니다.
 - **사용자 세션 불가침.** `rex-monitor` 라벨이 아닌 세션에는 attach, 입력, 종료를 절대 하지 않습니다.
+- **멀티 GPU.** 큰 카드에서는 GPU별 사용률, VRAM 사용률, 그래프를 두 열로 표시합니다. GPU가 4개면 2×2로 배치하고, 공간이 부족하면 요약 표시로 전환합니다. PULSE는 서버별 평균 사용률을 보여 줍니다.
 - **보기 좋게.** 큰 세그먼트 숫자, braille 오로라 차트, PULSE 히트스트립, 히스테리시스가 있는 임계치 알림. 변화가 없으면 다시 그리지 않고 최대 15 fps입니다.
 
 <table>
@@ -174,7 +175,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 `Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
-git tag v0.3.0 && git push origin v0.3.0
+git tag v0.3.1 && git push origin v0.3.1
 ```
 
 태그와 `Cargo.toml` 버전이 다르면 릴리즈는 실패합니다. 이미 있는 태그를 다시 빌드하려면 Actions 탭에서 **Release** 워크플로를 수동 실행하고 태그를 입력합니다.

@@ -909,6 +909,77 @@ fn job_line(buf: &mut Buffer, app: &App, h: &Host, x: u16, y: u16, tw: u16) {
     }
 }
 
+fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> bool {
+    let gpus = h.gpus();
+    let rows = gpus.len().div_ceil(2);
+    if gpus.len() < 2 || rows * 2 > area.height as usize || area.width < 33 {
+        return false;
+    }
+    let rows = rows as u16;
+    let t = &app.theme;
+    let mid = area.x + area.width / 2;
+    for y in area.y..area.bottom() {
+        put(buf, mid, y, "│", t.dim(), 1);
+    }
+    for (i, g) in gpus.iter().enumerate() {
+        let row = i as u16 / 2;
+        let y = area.y + row * area.height / rows;
+        let bottom = area.y + (row + 1) * area.height / rows;
+        let (x, width) = if i % 2 == 0 {
+            (area.x, mid - area.x - 1)
+        } else {
+            (mid + 2, area.right() - mid - 2)
+        };
+        let util = g.util as f64;
+        let mem = (g.mem_total_mib > 0.0).then(|| 100.0 * g.mem_used_mib / g.mem_total_mib);
+        let gpu_st = if dim {
+            t.dim()
+        } else {
+            t.headline(Level::Ok, false)
+        };
+        let mem_st = if dim {
+            t.dim()
+        } else {
+            t.headline(VRAM.level(mem.unwrap_or_default()), true)
+        };
+        let header = if bottom - y >= 6 && area.width >= 56 {
+            let half = width / 2;
+            put(buf, x, y, &format!("GPU {}", g.index), t.dim(), half);
+            put(buf, x + half, y, "VRAM", t.dim(), width - half);
+            big(buf, x, y + 1, Some(util), gpu_st, t.dim(), half);
+            big(buf, x + half, y + 1, mem, mem_st, t.dim(), width - half);
+            4
+        } else {
+            let mut p = Pen {
+                buf,
+                x,
+                y,
+                end: x + width,
+            };
+            let label = if width >= 20 { "GPU " } else { "G" };
+            p.add(&format!("{label}{} ", g.index), t.dim())
+                .add(&format!("{util:.0}%"), gpu_st)
+                .add(if width >= 20 { " VRAM " } else { " V " }, t.dim())
+                .add(
+                    &mem.map_or_else(|| "–".into(), |v| format!("{v:.0}%")),
+                    mem_st,
+                );
+            1
+        };
+        if let Some(history) = h.hist.by_gpu.get(&g.index) {
+            card_chart(
+                buf,
+                app,
+                history,
+                Rect::new(x, y + header, width, bottom - y - header),
+                &NEUTRAL,
+                dim,
+            );
+        }
+    }
+    true
+}
+
 fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
     let t = &app.theme;
     let Some(fr) = h.frame.as_ref() else { return };
@@ -917,41 +988,46 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
     let mx = x + tw / 2;
     let mut y = r.y;
     let gpus = h.gpus();
-    put(buf, x, y, "GPU", t.dim(), tw);
-    put(buf, mx, y, "VRAM", t.dim(), tw / 2);
-    y += 1;
-    let util = tween(app, &h.hist.gpu, h, now).or(h.gpu_avg());
-    let vram = h.vram_pct();
-    let vst = if dim {
-        t.dim()
+    let top = Rect::new(x, y, tw, r.height.saturating_sub(6));
+    if gpu_grid(buf, app, h, top, dim) {
+        y = top.bottom();
     } else {
-        t.headline(VRAM.level(vram.unwrap_or(0.0)), true)
-    };
-    big(
-        buf,
-        x,
-        y,
-        util,
-        if dim {
+        put(buf, x, y, "GPU", t.dim(), tw);
+        put(buf, mx, y, "VRAM", t.dim(), tw / 2);
+        y += 1;
+        let util = tween(app, &h.hist.gpu, h, now).or(h.gpu_avg());
+        let vram = h.vram_pct();
+        let vst = if dim {
             t.dim()
         } else {
-            t.headline(Level::Ok, false)
-        },
-        t.dim(),
-        tw / 2,
-    );
-    big(buf, mx, y, vram, vst, t.dim(), tw / 2);
-    y += 3;
-    let chart_height = 2 + r.height.saturating_sub(FULL.1 - 2);
-    card_chart(
-        buf,
-        app,
-        &h.hist.gpu,
-        Rect::new(x, y, tw, chart_height),
-        &NEUTRAL,
-        dim,
-    );
-    y += chart_height;
+            t.headline(VRAM.level(vram.unwrap_or(0.0)), true)
+        };
+        big(
+            buf,
+            x,
+            y,
+            util,
+            if dim {
+                t.dim()
+            } else {
+                t.headline(Level::Ok, false)
+            },
+            t.dim(),
+            tw / 2,
+        );
+        big(buf, mx, y, vram, vst, t.dim(), tw / 2);
+        y += 3;
+        let chart_height = 2 + r.height.saturating_sub(FULL.1 - 2);
+        card_chart(
+            buf,
+            app,
+            &h.hist.gpu,
+            Rect::new(x, y, tw, chart_height),
+            &NEUTRAL,
+            dim,
+        );
+        y += chart_height;
+    }
     let thr = throttle_word(h, false);
     let mut p = Pen {
         buf,
@@ -1083,7 +1159,7 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
 }
 
 fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
-    if h.training() {
+    if h.training() || h.gpus().len() > 1 {
         return draw_full_training(buf, app, h, r, now);
     }
     let t = &app.theme;
@@ -2745,6 +2821,35 @@ fn draw_help(f: &mut Frame, t: &Theme, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multi_gpu_cards_keep_device_histories_and_fit_two_columns() {
+        let app = App::new(2);
+        let mut h = Host::new("s15");
+        for n in [2, 4] {
+            let mut body = format!("N {n} \nC 1 0 1 8\n");
+            for id in 0..n {
+                body.push_str(&format!("G {id},{},100,100 0\n", 100 - id));
+            }
+            h.apply(
+                crate::frame::parse(&format!("{body}END {n}")).unwrap(),
+                Instant::now(),
+            );
+            assert_eq!(h.hist.by_gpu[&1].last(), Some(99.0));
+            for width in [34, 45, 55, 56, 57, 80] {
+                for height in [6, 11, 12, 15] {
+                    let area = Rect::new(1, 2, width, height);
+                    let mut buf = Buffer::empty(area);
+                    assert!(gpu_grid(&mut buf, &app, &h, area, false));
+                    let text: String = buf.content.iter().map(|c| c.symbol()).collect();
+                    for id in 0..n {
+                        let prefix = if width < 44 { "G" } else { "GPU " };
+                        assert!(text.contains(&format!("{prefix}{id}")), "{text}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn overview_uses_the_right_edge_at_different_sizes() {

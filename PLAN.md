@@ -129,6 +129,16 @@ flowchart LR
 | **채택: 장수명 Lua 수집기 + lease 블록** | | 프로세스 1개(push-loop PoC 46 MB), 원격 고아 없음, pause 시 원격 0, PoC 경로는 rev 19부터 동작, Rex 와이어 프로토콜은 Rex 자신의 Lua 바인딩이 처리. 수집기의 장수명(> 10 s) 연결 유지는 Phase 1 첫 관문 |
 
 ### 3.3 Lua 플러그인 진입점 (`lua/resource_monitor.lua`)
+
+#### TODO — Rex 플러그인 연동 (보류)
+
+- [ ] [Rex Lua API](https://www.superlogical.com/rex/docs/reference/lua)에 맞춰 `rex.action`의 `keywords`를 문자열로 수정한다. v0.3.0에서는 테이블을 전달해 Rex 1.0.1의 `rex config check`가 실패한다.
+- [ ] `rex-monitor rex install/status/uninstall`을 구현한다. 기존 설정을 보존하고 단축키 충돌을 검사한다. 설정 검증이나 재적용에 실패하면 원래 설정으로 복구한다.
+- [ ] CLI 업데이트 시 설치된 Lua 플러그인의 버전도 동기화한다.
+- [ ] 실제 Rex에서 커맨드 팔레트, 단축키, 플로팅 레이어, 새 탭, 호스트 선택 후 셸 이동을 검증한다. 원격 세션에 포커스가 있을 때도 실행 위치를 확인한다.
+- [ ] 설치·재설치·제거·복구 회귀 테스트를 추가하고 README에 검증된 사용법을 반영한다.
+
+#### 설계
 `~/.config/rex/init.lua`에서 `dofile`/`require`로 로드한다. 아래의 `session.new_layer`(`bounds`/`focus`), `session.new_window`, 키바인딩 문법 `ctrl+b>m`, `rex config check && rex config reload`, 다른 호스트에 새 세션과 창을 여는 방법은 **모두 미검증**이다(Phase 1에서 `rex config --help`와 Lua 문서로 확인, §2.3).
 - `resource_monitor_open`(`ctrl+b>m`): 플로팅 레이어(`bounds = {x=0.08, y=0.08, w=0.84, h=0.84}, focus = true`)를 열고 그 안의 셸 블록에서 `rex-monitor --layer`를 **절대 경로**로 실행한다(`opts.bin` 기본값 `~/.cargo/bin/rex-monitor`). 모니터 블록은 **항상 로컬(home) 서버**에 만든다. 포커스된 세션이 원격 사용자 세션(예: s15의 `sparkling-meadow`)이면 그 세션에 레이어를 붙이면 macOS 바이너리가 원격에서 돌거나 사용자 세션에 블록이 추가된다. 그래서 로컬 레이어를 만들 수 없으면 로컬 창을 대신 열고, rex-monitor가 만들지 않은 세션에는 레이어·블록을 절대 추가하지 않는다. 레이어 폭이 78칸보다 작으면 TUI가 List 티어로 그린다(§10.3).
 - `resource_monitor_tab`(선택): 상시 모니터링용 로컬 창(`session.new_window`).
