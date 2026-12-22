@@ -68,7 +68,7 @@ jobs:
           mkdir -p "dist/$name/lua"
           cp "target/${{ matrix.target }}/release/rex-monitor" "dist/$name/"
           cp lua/resource_monitor.lua "dist/$name/lua/"
-          cp README.md "dist/$name/"
+          cp README.md README.ko.md "dist/$name/"
           mkdir -p "dist/$name/docs/screenshots"
           cp docs/screenshots/*.png "dist/$name/docs/screenshots/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
