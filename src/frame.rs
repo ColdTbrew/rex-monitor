@@ -554,6 +554,26 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn quad_gpu_sensors_are_joined_by_index_and_missing_data_keeps_utilization() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-nv");
+        let (frames, out) = run_probe(Some(dir), &[("FAKE_NV_QUAD", "1".into())]);
+        let f = frames.last().unwrap();
+        assert_eq!(f.gpus.len(), 4, "{out}");
+        for g in &f.gpus {
+            assert_eq!(g.util, 90.0 + g.index as f32);
+            assert_eq!(g.temp_c, Some(70.0 + g.index as f32));
+            assert_eq!(g.mem_used_mib, 64011.0);
+            if g.index == 2 {
+                assert_eq!(g.power_w, None);
+            } else {
+                assert_eq!(g.power_w, Some(270.0 + g.index as f32));
+                assert_eq!(g.throttle, Some(4));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn real_probe_with_fake_nvidia_smi() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-nv");
         let mut train = std::process::Command::new("python3")

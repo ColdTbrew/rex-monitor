@@ -10,9 +10,11 @@ if command -v timeout >/dev/null; then T2='timeout 2' T3='timeout 3' T5='timeout
 read -r host < /proc/sys/kernel/hostname
 read -r kern < /proc/sys/kernel/osrelease
 host=${host//[^[:graph:]]/?} kern=${kern//[^[:graph:]]/?}
-declare -a gpu gat
+declare -a gpu gat sensors
+NV_FAST=index,utilization.gpu,memory.used,memory.total,temperature.gpu
+NV_SENSORS= sensor_interval=20
 
-NVB=index,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw
+NVB=$NV_FAST,power.draw
 NVX=utilization.memory,power.limit,clocks.sm,clocks.max.sm
 NVQ=$NVB
 nv_start() {
@@ -66,51 +68,101 @@ if ((BASH_VERSINFO[0] >= 4)) && command -v nvidia-smi >/dev/null; then
 		gx[${uu// /}]=$i
 	done < <($T5 nvidia-smi --query-gpu=index,name,memory.total,uuid --format=csv,noheader,nounits)
 	while IFS=: read -r a _ i _; do pw[$i]=$a; done < /etc/passwd
+	# Power and clock queries are expensive on larger GPU fleets.
+	if ((${#gx[@]} >= 4)); then
+		NV_SENSORS=index,${NVQ#"$NV_FAST,"}
+		IFS=, read -ra sensor_fields <<< "$NV_SENSORS"
+		NVQ=$NV_FAST
+	fi
 	nv_start
 fi
 
-frame() {
-	n=$((n + 1))
-	local o=$'\e[H\e[2J\e[3J'"N $n rm=$monitor_version upgrade=$upgrade $req$nl" ncpu=0 k= kn=0 c u ni s id io irq sirq st line ifc
-	while read -r c u ni s id io irq sirq st _; do
-		case $c in
-		cpu) o+="C $u $ni $s $id $io $irq $sirq $st$nl" ;;
+nv_sensors() {
+	local idx data
+	local -a fields
+	sensors=()
+	while IFS=, read -r idx data; do
+		[[ $idx =~ ^(0|[1-9][0-9]*)$ ]] || continue
+		IFS=, read -ra fields <<< "$data"
+		((${#fields[@]} + 1 == ${#sensor_fields[@]})) || continue
+		sensors[idx]=,${data// /}
+	done < <($T3 nvidia-smi --query-gpu="$NV_SENSORS" --format=csv,noheader,nounits)
+	sensor_at=$SECONDS
+}
+
+# Bash 3 lacks mapfile. Keep CPU-only monitoring available on older hosts.
+proc_rows() {
+	local line
+	if ((BASH_VERSINFO[0] >= 4)); then
+		mapfile -t -n "${1:-0}" rows
+	else
+		rows=()
+		while IFS= read -r line; do
+			rows+=("$line")
+			[[ $1 == 1 ]] && break
+		done
+	fi
+}
+
+proc_stats() {
+	local ncpu=0 k= kn=0 c u ni s id io irq sirq st line ifc
+	# Read procfs in blocks. Only metadata and detail frames need per-core rows.
+	local -a rows
+	local LC_ALL=C
+	if ((sendI || drill)); then
+		proc_rows < /proc/stat
+	else
+		proc_rows 1 < /proc/stat
+	fi
+	for line in "${rows[@]}"; do
+		[[ $line == cpu* ]] || break
+		set -- $line
+		case $1 in
+		cpu) o+="C $2 $3 $4 $5 $6 $7 $8 $9$nl" ;;
 		cpu*)
 			ncpu=$((ncpu + 1))
 			if ((drill)); then
+				c=$1 u=$2 ni=$3 s=$4 id=$5 io=$6 irq=$7 sirq=$8 st=$9
 				k+=" ${c#cpu} $((u + ni + s + id + io + irq + sirq + st)) $((id + io))"
 				if ((++kn == 3)); then o+="K$k$nl" k= kn=0; fi
 			fi
 			;;
-		*) break ;;
 		esac
-	done < /proc/stat
+	done
 	[ -n "$k" ] && o+="K$k$nl"
 	if ((sendI)); then
 		o+="I $host $kern $ncpu ${BASH_VERSION%%(*}$nl$gi"
 		sendI=0
 	fi
-	local mt=0 ma=0 st=0 sf=0 mb=0 mc=0 key v
-	while read -r key v _; do
-		case $key in
-		MemTotal:) mt=$v ;; MemAvailable:) ma=$v ;; Buffers:) mb=$v ;; Cached:) mc=$v ;; SwapTotal:) st=$v ;; SwapFree:) sf=$v; break ;;
+	local mt=0 ma=0 st=0 sf=0 mb=0 mc=0
+	proc_rows < /proc/meminfo
+	for line in "${rows[@]}"; do
+		set -- $line
+		case $1 in
+		MemTotal:) mt=$2 ;; MemAvailable:) ma=$2 ;; Buffers:) mb=$2 ;; Cached:) mc=$2 ;; SwapTotal:) st=$2 ;; SwapFree:) sf=$2; break ;;
 		esac
-	done < /proc/meminfo
+	done
 	o+="M $mt $ma $st $sf $mb $mc$nl"
 	local l1 l5 l15 tasks up
 	read -r l1 l5 l15 tasks _ < /proc/loadavg
 	read -r up _ < /proc/uptime
 	o+="L $l1 $l5 $l15 $tasks${nl}U $up$nl"
-	while read -r line; do
-		case $line in
-		*:*)
-			ifc=${line%%:*} ifc=${ifc// /}
-			case $ifc in lo | veth* | docker* | br-* | virbr* | cni* | flannel* | cali* | tun* | tap* | tailscale*) continue ;; esac
-			set -- ${line#*:}
-			o+="NET $ifc $1 $9$nl"
-			;;
-		esac
-	done < /proc/net/dev
+	proc_rows < /proc/net/dev
+	for line in "${rows[@]}"; do
+		[[ $line == *:* ]] || continue
+		ifc=${line%%:*} ifc=${ifc// /}
+		case $ifc in lo | veth* | docker* | br-* | virbr* | cni* | flannel* | cali* | tun* | tap* | tailscale*) continue ;; esac
+		set -- ${line#*:}
+		o+="NET $ifc $1 $9$nl"
+	done
+	local oom_re=$'\noom_kill ([0-9]+)'
+	[[ $(</proc/vmstat) =~ $oom_re ]] && o+="OOM ${BASH_REMATCH[1]}$nl"
+}
+
+frame() {
+	n=$((n + 1))
+	local o=$'\e[H\e[2J\e[3J'"N $n rm=$monitor_version upgrade=$upgrade $req$nl"
+	proc_stats
 	if ((n % 15 == 0 || (drill && (n - dn) % 5 == 0))); then
 		local size used mnt ty
 		{
@@ -127,9 +179,6 @@ frame() {
 		} < <($T3 df -lkPT -x devtmpfs -x squashfs -x overlay -x efivarfs)
 		[ -n "$nv_pid" ] && nv_apps
 	fi
-	while read -r key v; do
-		[ "$key" = oom_kill ] && { o+="OOM $v$nl"; break; }
-	done < /proc/vmstat
 	if [ -n "$nv_pid" ]; then
 		if kill -0 "$nv_pid" 2>/dev/null; then
 			local g idx
@@ -149,9 +198,14 @@ frame() {
 				[[ $idx =~ ^(0|[1-9][0-9]*)$ ]] || continue
 				gpu[idx]=$g gat[idx]=$SECONDS
 			done
+			if [[ -n $NV_SENSORS ]] && ((n == 0 || SECONDS - sensor_at >= sensor_interval || (drill && (n - dn) % 5 == 0))); then
+				nv_sensors
+			fi
 			for i in "${!gpu[@]}"; do
 				(( SECONDS - gat[i] <= 10 )) || continue
-				o+="G ${gpu[i]} $((SECONDS - gat[i]))$nl"
+				g=${gpu[i]}
+				if [[ -n $NV_SENSORS ]]; then g+=${sensors[i]:-,N/A}; fi
+				o+="G $g $((SECONDS - gat[i]))$nl"
 			done
 		else
 			o+="G! dead$nl"
