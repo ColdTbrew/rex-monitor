@@ -33,9 +33,12 @@ fn config_path() -> Result<PathBuf> {
     let path = if let Some(path) = from_env("REX_CONFIG") {
         path
     } else {
-        from_env("XDG_CONFIG_HOME")
-            .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
-            .context("cannot locate Rex config directory")?
+        let root = if cfg!(windows) {
+            from_env("APPDATA").or_else(dirs::config_dir)
+        } else {
+            from_env("XDG_CONFIG_HOME").or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        };
+        root.context("cannot locate Rex config directory")?
             .join("rex/init.lua")
     };
     Ok(std::path::absolute(path)?)
@@ -154,14 +157,23 @@ fn split_config(text: &str) -> Result<(String, Option<&str>)> {
         .split_once(END)
         .context("reversed rex-monitor markers")?;
     // The leading and trailing newlines belong to the installer.
+    let eol = if body.starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let before = before
-        .strip_suffix('\n')
+        .strip_suffix(eol)
         .context("modified rex-monitor start")?;
     let after = after
-        .strip_prefix('\n')
+        .strip_prefix(eol)
         .context("modified rex-monitor end")?;
     ensure!(
-        body.starts_with("\n-- Managed by rex-monitor") && body.lines().count() == 3,
+        body.lines()
+            .nth(1)
+            .is_some_and(|s| s.starts_with("-- Managed by rex-monitor"))
+            && body.starts_with(eol)
+            && body.lines().count() == 3,
         "modified rex-monitor config block"
     );
     Ok((format!("{before}{after}"), Some(body)))
@@ -239,7 +251,7 @@ fn manage(
     } else {
         check_keys(&call(&["keymap"])?)?;
         let rex_path = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join("rex"))
+            .map(|dir| dir.join(if cfg!(windows) { "rex.exe" } else { "rex" }))
             .find(|path| path.is_file());
         let rex_bin = match rex_path {
             Some(path) => quote(&std::path::absolute(path)?)?,
@@ -247,8 +259,13 @@ fn manage(
         };
         let line = format!("{prefix} rex = {rex_bin} }})");
         let marker = if created { " (new file)" } else { "" };
+        let eol = if base.contains("\r\n") || (cfg!(windows) && !base.contains('\n')) {
+            "\r\n"
+        } else {
+            "\n"
+        };
         Some(format!(
-            "{base}\n{START}\n-- Managed by rex-monitor{marker}\n{line}\n{END}\n"
+            "{base}{eol}{START}{eol}-- Managed by rex-monitor{marker}{eol}{line}{eol}{END}{eol}"
         ))
     };
     let apply = || -> Result<()> {

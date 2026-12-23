@@ -148,6 +148,21 @@ pub struct App {
     pub started: Instant,
 }
 
+#[cfg(windows)]
+fn local_offset() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // The system fills the entire output structure before returning the active bias.
+    let extra = match unsafe { GetTimeZoneInformation(&mut zone) } {
+        0 => 0,
+        1 => zone.StandardBias,
+        2 => zone.DaylightBias,
+        _ => return 0,
+    };
+    -60 * (i64::from(zone.Bias) + i64::from(extra))
+}
+
+#[cfg(unix)]
 fn local_offset() -> i64 {
     std::process::Command::new("date")
         .arg("+%z")
@@ -476,6 +491,30 @@ fn write_snapshot(app: &App, now: Instant) {
     }
 }
 
+#[cfg(windows)]
+fn rss_kb(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // The process handle is owned here. Close it even if the collector exits mid-query.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let ok = K32GetProcessMemoryInfo(process, &mut counters, size);
+        CloseHandle(process);
+        (ok != 0).then_some((counters.WorkingSetSize / 1024) as u64)
+    }
+}
+
+#[cfg(unix)]
 fn rss_kb(pid: u32) -> Option<u64> {
     let o = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
@@ -484,14 +523,23 @@ fn rss_kb(pid: u32) -> Option<u64> {
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
 
-fn spawn_input(tx: mpsc::UnboundedSender<TermEvent>) {
+fn spawn_input(tx: mpsc::UnboundedSender<TermEvent>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        while let Ok(ev) = event::read() {
+        while !tx.is_closed() {
+            // A Windows restart waits for the child in the same console. Stop
+            // reading input before handing the console over to that child.
+            #[cfg(windows)]
+            match event::poll(Duration::from_millis(100)) {
+                Ok(false) => continue,
+                Err(_) => break,
+                Ok(true) => {}
+            }
+            let Ok(ev) = event::read() else { break };
             if tx.send(ev).is_err() {
                 break;
             }
         }
-    });
+    })
 }
 
 fn open_shell(host: &str) -> std::io::Result<std::process::Output> {
@@ -569,7 +617,7 @@ pub async fn run(args: &Args) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let collector = Collector::spawn(&crate::resolve_hosts(args).await, args.interval, tx)?;
     let (ktx, mut krx) = mpsc::unbounded_channel();
-    spawn_input(ktx);
+    let _input = spawn_input(ktx);
 
     let mut terminal = ratatui::try_init()?;
     let mut app = App::new(args.interval);
@@ -670,14 +718,26 @@ pub async fn run(args: &Args) -> Result<()> {
             last_ctl = ctl;
         }
     }
+    #[cfg(windows)]
+    {
+        drop(krx);
+        let _ = _input.join();
+    }
     ratatui::restore();
     collector.shutdown().await;
     if let Some(path) = restart {
-        use std::os::unix::process::CommandExt;
-        return Err(std::process::Command::new(path)
-            .args(std::env::args_os().skip(1))
-            .exec()
-            .into());
+        let mut command = std::process::Command::new(path);
+        command.args(std::env::args_os().skip(1));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(command.exec().into());
+        }
+        #[cfg(windows)]
+        {
+            let status = command.status()?;
+            anyhow::ensure!(status.success(), "updated dashboard exited with {status}");
+        }
     }
     if let Some(err) = fatal {
         anyhow::bail!("collector: {err}");

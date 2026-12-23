@@ -22,7 +22,12 @@ local beat_limit = math.ceil(math.max(15, 4 * interval) / interval)
 local GC_EVERY = 30
 local json = rex.json
 
-local out = args.events and args.events ~= '' and io.open(args.events, 'w') or nil
+local out
+if args.events == 'stdout' then
+  out = io.stdout
+elseif args.events and args.events ~= '' then
+  out = io.open(args.events, 'w')
+end
 local gone = false
 local function emit(t)
   if gone then return end

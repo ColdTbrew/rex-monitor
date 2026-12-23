@@ -46,6 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
@@ -60,23 +61,37 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      - name: Package and verify
         id: pkg
+        shell: bash
         run: |
           name="rex-monitor-$TAG-${{ matrix.target }}"
-          mkdir -p "dist/$name/lua"
-          cp "target/${{ matrix.target }}/release/rex-monitor" "dist/$name/"
+          mkdir -p "dist/$name/lua" "dist/$name/docs/screenshots"
           cp lua/resource_monitor.lua "dist/$name/lua/"
-          cp README.md README.ko.md "dist/$name/"
-          mkdir -p "dist/$name/docs/screenshots"
+          cp README.md README.ko.md LICENSE "dist/$name/"
           cp docs/screenshots/*.png "dist/$name/docs/screenshots/"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "target/${{ matrix.target }}/release/rex-monitor.exe" "dist/$name/"
+            "dist/$name/rex-monitor.exe" --version | grep -F "rex-monitor ${TAG#v}"
+            cd dist
+            python -m zipfile -c "$name.zip" "$name"
+            python -m zipfile -t "$name.zip"
+            archive="$name.zip"
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            cp "target/${{ matrix.target }}/release/rex-monitor" "dist/$name/"
+            cd dist
+            tar -czf "$name.tar.gz" "$name"
+            archive="$name.tar.gz"
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - name: Upload to release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "dist/${{ steps.pkg.outputs.name }}.tar.gz" "dist/${{ steps.pkg.outputs.name }}.tar.gz.sha256" --clobber
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+        run: gh release upload "$TAG" "dist/$ARCHIVE" "dist/$ARCHIVE.sha256" --clobber
 
   publish:
     name: publish release

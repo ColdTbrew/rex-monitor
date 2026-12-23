@@ -10,7 +10,7 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 [![CI](https://github.com/ColdTbrew/rex-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/ColdTbrew/rex-monitor/actions/workflows/ci.yml)
 [![Release](https://github.com/ColdTbrew/rex-monitor/actions/workflows/release.yml/badge.svg)](https://github.com/ColdTbrew/rex-monitor/releases)
 ![Rust](https://img.shields.io/badge/rust-2024-orange?logo=rust)
-![Platforms](https://img.shields.io/badge/macOS%20·%20Linux-lightgrey)
+![Platforms](https://img.shields.io/badge/Windows%20·%20macOS%20·%20Linux-lightgrey)
 
 <img src="docs/screenshots/overview-168x51.png" alt="서버 3대의 사용률 곡선, GPU 4개의 개별 카드, PULSE와 이벤트" width="100%">
 
@@ -22,9 +22,32 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 
 Intel Mac을 지원하는 마지막 버전은 [v0.5.3](https://github.com/ColdTbrew/rex-monitor/releases/tag/v0.5.3)입니다. Linux x86-64와 ARM64는 계속 지원합니다.
 
-로컬에는 Rex CLI와 로그인한 GitHub CLI(`gh`)가 필요합니다. 모니터링할 Linux 호스트는 Rex에 등록되어 있어야 하며 Bash와 `/proc`을 사용합니다. NVIDIA GPU 지표를 보려면 원격 호스트에 `nvidia-smi`가 있어야 합니다.
+로컬에서 `rex` CLI를 실행할 수 있어야 합니다. 모니터링할 Linux 호스트는 Rex에 등록되어 있어야 하며 Bash와 `/proc`을 사용합니다. NVIDIA GPU 지표를 보려면 원격 호스트에 `nvidia-smi`가 있어야 합니다.
 
-아래 명령은 Apple Silicon Mac 또는 Linux(glibc)에 맞는 최신 정식 릴리스를 받아 체크섬을 확인하고 `~/.local/bin/rex-monitor`에 설치합니다. 기존 파일이 있으면 교체합니다. GitHub CLI가 없다면 [직접 설치](#설치)를 참고하세요.
+### Windows x64
+
+Windows 10/11 x64에서 WSL 없이 Linux 호스트를 모니터링합니다. Windows 호스트의 지표 수집은 지원하지 않습니다. [최신 릴리스](https://github.com/ColdTbrew/rex-monitor/releases/latest)에서 `x86_64-pc-windows-msvc.zip`과 해당 `.zip.sha256` 두 파일을 빈 폴더에 내려받고, 그 폴더에서 일반 사용자 권한으로 PowerShell을 실행하세요.
+
+```powershell
+$zip = Get-Item .\rex-monitor-v*-x86_64-pc-windows-msvc.zip
+$expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
+if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash -ne $expected) {
+    throw "SHA-256 mismatch"
+}
+$dest = Join-Path $env:LOCALAPPDATA 'Programs\rex-monitor'
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -Force
+$exe = Join-Path $dest "$($zip.BaseName)\rex-monitor.exe"
+rex hosts list --json
+& $exe rex install
+& $exe rex status
+& $exe
+```
+
+단축키가 필요 없다면 `rex install`과 `rex status` 두 줄을 건너뛰세요. 등록한 경우 Rex에서 **Ctrl+B**를 눌렀다 놓고 **M**을 누르면 다시 열립니다. Windows의 기본 설정 파일은 `%APPDATA%\rex\init.lua`이며 `REX_CONFIG`가 우선합니다. 자동 업데이트는 사용자 프로필 아래의 쓰기 가능한 폴더에서 관리자 권한 없이 실행할 때 동작합니다. 수동 업데이트 명령은 `& $exe --update`입니다.
+
+### macOS 및 Linux
+
+로그인한 GitHub CLI(`gh`)를 사용합니다. 아래 명령은 Apple Silicon Mac 또는 Linux(glibc)에 맞는 최신 정식 릴리스를 받아 체크섬을 확인하고 `~/.local/bin/rex-monitor`에 설치합니다. 기존 파일이 있으면 교체합니다. GitHub CLI가 없다면 [직접 설치](#설치)를 참고하세요.
 
 ```sh
 (
@@ -87,7 +110,7 @@ Rex에서 **Ctrl+B**를 눌렀다 놓고 **M**을 누르세요. 방향키로 호
 ```mermaid
 flowchart LR
     TUI["rex-monitor<br/>(Rust · ratatui)"] -->|"spawn · 감시"| Col["rex do collector.lua"]
-    Col -->|"FIFO · JSON lines"| TUI
+    Col -->|"FIFO / Windows stdout · JSON lines"| TUI
     TUI -->|"ctl 파일 · heartbeat"| Col
     Col -->|"block.method format<br/>block.event keepalive"| R1["s15 · Rex 서버<br/>숨김 블록: bash lease probe"]
     Col --> R2["s2 · Rex 서버"]
@@ -98,7 +121,7 @@ flowchart LR
 
 ## 설치
 
-### 릴리즈 바이너리
+### 릴리즈 바이너리 (macOS 및 Linux)
 
 [Releases](https://github.com/ColdTbrew/rex-monitor/releases)에서 플랫폼에 맞는 압축 파일 하나와 같은 이름의 `.sha256` 파일을 빈 디렉터리에 받습니다. macOS에서는 `shasum -a 256 -c ./*.sha256`, Linux에서는 `sha256sum -c ./*.sha256`을 실행해 체크섬이 일치하는지 확인한 뒤 설치하세요.
 
@@ -177,7 +200,7 @@ rex-monitor rex status
 
 원격 세션에서 대시보드를 열면 로컬에 새 모니터링 세션을 만들고 그곳으로 이동합니다. 호스트 선택 목록은 대시보드가 마지막으로 저장한 수치를 사용하며 15초 이상 지난 값에는 경과 시간이 표시됩니다.
 
-설치 명령은 현재 실행 파일의 경로를 Rex 설정에 등록하고 설정 파일 옆의 `plugins/rex-monitor/init.lua`에 내장 Lua 코드를 설치합니다. 설정 파일은 `REX_CONFIG`, `$XDG_CONFIG_HOME/rex/init.lua`, `~/.config/rex/init.lua` 순으로 결정됩니다. 설정 검사나 적용에 실패하면 기존 파일을 복원합니다.
+설치 명령은 현재 실행 파일의 경로를 Rex 설정에 등록하고 설정 파일 옆의 `plugins/rex-monitor/init.lua`에 내장 Lua 코드를 설치합니다. macOS와 Linux에서 설정 파일은 `REX_CONFIG`, `$XDG_CONFIG_HOME/rex/init.lua`, `~/.config/rex/init.lua` 순으로 결정됩니다. 설정 검사나 적용에 실패하면 기존 파일을 복원합니다.
 
 - **단축키가 충돌하면** `rex keymap`으로 기존 바인딩을 확인하세요. 예전 가이드에 따라 `require("resource_monitor").setup(...)`을 직접 추가했다면 해당 호출을 제거하고 다시 설치하세요.
 - **액션이 보이지 않으면** `rex config check`로 설정 오류를 확인하고 `rex config reload` 후 `rex actions`에서 `rex_monitor_open`, `rex_monitor_tab`, `rex_monitor_pick`을 확인하세요.
@@ -218,7 +241,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 | `src/main.rs` | CLI, `--dump` |
 | `src/discovery.rs` | `rex hosts list --json` |
 | `src/collector.rs` | 자산 설치, `rex do` spawn·재시작, FIFO, ctl heartbeat |
-| `src/collector/share.rs` | 로컬 파일 잠금, Unix 소켓을 통한 구독과 수집기 재선출 |
+| `src/collector/share.rs` | 로컬 파일 잠금, Unix 소켓 또는 Windows 로컬 명명된 파이프를 통한 구독과 수집기 재선출 |
 | `src/frame.rs` | probe 와이어 포맷 파서 |
 | `src/model.rs` | 델타, 링버퍼, 임계치 히스테리시스 |
 | `src/ui.rs`, `src/ui/` | 이벤트 루프와 렌더링 |
@@ -229,7 +252,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 
 ## 릴리즈
 
-`Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 3개 타깃을 빌드해 릴리즈에 올립니다.
+`Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
 git tag v0.5.2 && git push origin v0.5.2

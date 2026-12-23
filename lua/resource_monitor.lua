@@ -4,7 +4,10 @@ local SHELL = "com.superlogical.terminal.shell"
 local function read_snapshot()
   local home = os.getenv("HOME") or ""
   local cache = os.getenv("XDG_CACHE_HOME") or ""
-  if rex.exec({ "uname" }).stdout:match("Darwin") then
+  if os.getenv("OS") == "Windows_NT" then
+    cache = os.getenv("LOCALAPPDATA")
+    if not cache or cache == "" then return end
+  elseif rex.exec({ "uname" }).stdout:match("Darwin") then
     cache = home .. "/Library/Caches"
   elseif cache:sub(1, 1) ~= "/" then
     cache = home .. "/.cache"

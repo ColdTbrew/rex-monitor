@@ -4,6 +4,7 @@ use super::{Control, Event, Worker, hash8, state_dir};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{
@@ -12,8 +13,13 @@ use std::sync::{
 };
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use tokio::net::{UnixListener as Listener, UnixStream as Incoming};
+#[cfg(windows)]
+mod windows;
 use tokio::sync::{broadcast, mpsc, watch};
+#[cfg(windows)]
+use windows::{Incoming, Listener};
 
 type Events = mpsc::UnboundedSender<Event>;
 
@@ -32,11 +38,15 @@ impl Collector {
             "v2/{}/{interval}/{hosts:?}",
             env!("CARGO_PKG_VERSION")
         ));
+        // The Windows endpoint file holds a secret. Never place it in a
+        // fallback directory that may be shared with other accounts.
+        #[cfg(windows)]
+        anyhow::ensure!(dirs::cache_dir().is_some(), "LocalAppData not available");
         let dir = state_dir().join("ipc");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(&dir)?;
         let lock = File::options()
             .create(true)
             .write(true)
@@ -96,7 +106,11 @@ async fn follow(
     ctl: &mut watch::Receiver<Control>,
     pid: &AtomicU32,
 ) -> Result<()> {
-    let (input, mut output) = UnixStream::connect(path).await?.into_split();
+    #[cfg(unix)]
+    let stream = Incoming::connect(path).await?;
+    #[cfg(windows)]
+    let stream = windows::connect(path).await?;
+    let (input, mut output) = tokio::io::split(stream);
     let mut lines = BufReader::new(input).lines();
     ctl.mark_changed();
     loop {
@@ -122,13 +136,15 @@ async fn follow(
 }
 
 async fn peer(
-    stream: UnixStream,
+    stream: Incoming,
     id: u64,
     updates: mpsc::UnboundedSender<(u64, Option<Control>)>,
     mut events: broadcast::Receiver<Arc<str>>,
     initial: String,
 ) -> Result<()> {
-    let (input, mut output) = stream.into_split();
+    #[cfg(windows)]
+    let stream = stream.authenticate().await?;
+    let (input, mut output) = tokio::io::split(stream);
     let mut lines = BufReader::new(input).lines();
     output.write_all(initial.as_bytes()).await?;
     loop {
@@ -151,7 +167,9 @@ async fn serve(
     ctl: &mut watch::Receiver<Control>,
     pid: &AtomicU32,
 ) -> Result<()> {
-    let listener = UnixListener::bind(path)?;
+    let listener = Listener::bind(path)?;
+    #[cfg(windows)]
+    let mut listener = listener;
     let (send, mut events) = mpsc::unbounded_channel();
     let worker = Worker::spawn(hosts, interval, send)?;
     pid.store(worker.pid(), Ordering::Relaxed);
@@ -165,7 +183,14 @@ async fn serve(
     loop {
         tokio::select! {
             changed = ctl.changed() => if changed.is_err() || ctl.borrow_and_update().quit {break},
-            Ok((stream,_)) = listener.accept() => {
+            accepted = listener.accept() => {
+                let (stream, _) = match accepted {
+                    Ok(connection) => connection,
+                    Err(err) => {
+                        worker.shutdown().await;
+                        return Err(err.into());
+                    }
+                };
                 next += 1;
                 let id = next;
                 let updates = updates.clone();
@@ -226,14 +251,19 @@ mod tests {
 
     #[tokio::test]
     async fn follower_receives_shared_frames_and_disconnects_on_owner_exit() {
-        let path = std::env::temp_dir().join(format!("rex-share-{}.sock", std::process::id()));
-        let listener = UnixListener::bind(&path).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc");
+        let listener = Listener::bind(&path).unwrap();
+        #[cfg(windows)]
+        let mut listener = listener;
         let (tx, mut events) = mpsc::unbounded_channel();
         let (control, mut rx) = watch::channel(Control::default());
         let pid = AtomicU32::new(0);
         let server = async {
             let (stream, _) = listener.accept().await.unwrap();
-            let (mut input, mut output) = stream.into_split();
+            #[cfg(windows)]
+            let stream = stream.authenticate().await.unwrap();
+            let (mut input, mut output) = tokio::io::split(stream);
             output
                 .write_all(b"pid 123\n{\"t\":\"frame\",\"host\":\"s2\",\"body\":\"sample\"}\n")
                 .await

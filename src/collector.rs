@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
+#[cfg(unix)]
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -77,6 +78,7 @@ pub use share::Collector;
 
 struct Worker {
     ctl_path: PathBuf,
+    #[cfg(unix)]
     fifo_path: PathBuf,
     log_path: PathBuf,
     nonce: String,
@@ -192,6 +194,7 @@ struct Launch {
     lua: PathBuf,
     probe: PathBuf,
     ctl: PathBuf,
+    #[cfg(unix)]
     fifo: PathBuf,
     log: PathBuf,
     nonce: String,
@@ -210,7 +213,6 @@ impl Launch {
             .arg(&self.lua)
             .arg(format!("probe={}", self.probe.display()))
             .arg(format!("ctl={}", self.ctl.display()))
-            .arg(format!("events={}", self.fifo.display()))
             .arg(format!("nonce={}", self.nonce))
             .arg(concat!("monitor_version=", env!("CARGO_PKG_VERSION")))
             .arg(format!("interval={}", self.interval));
@@ -218,10 +220,18 @@ impl Launch {
             cmd.arg(format!("hosts={}", self.hosts.join(",")));
         }
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::from(log))
-            .kill_on_drop(false)
+            .kill_on_drop(false);
+        #[cfg(unix)]
+        cmd.arg(format!("events={}", self.fifo.display()))
+            .stdout(Stdio::null())
             .process_group(0);
+        // Windows has no mkfifo or SIGPIPE. Use the child's private stdout
+        // pipe, with one flushed JSON event per line and no extra console.
+        #[cfg(windows)]
+        cmd.arg("events=stdout")
+            .stdout(Stdio::piped())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         cmd.spawn().context("starting `rex do` (is rex on PATH?)")
     }
 }
@@ -242,7 +252,6 @@ impl Worker {
             .unwrap_or(0);
         let nonce = hash8(&format!("{pid}-{nanos}"));
         let ctl_path = dir.join(format!("ctl-{pid}.json"));
-        let fifo_path = dir.join(format!("events-{pid}.fifo"));
         let log_path = dir.join(format!("collector-{pid}.log"));
         let shared = Arc::new(Mutex::new(Shared {
             control: Control::default(),
@@ -255,34 +264,41 @@ impl Worker {
             &shared.lock().expect("fresh lock"),
         );
 
-        let _ = std::fs::remove_file(&fifo_path);
-        let ok = std::process::Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        anyhow::ensure!(ok, "mkfifo {} failed", fifo_path.display());
-        let fifo = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&fifo_path)
-            .context("opening event fifo")?;
-        let tx_fifo = tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(fifo).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(ev) = serde_json::from_str::<Event>(&line) {
-                    if tx_fifo.send(ev).is_err() {
-                        break;
+        #[cfg(unix)]
+        let fifo_path = {
+            let fifo_path = dir.join(format!("events-{pid}.fifo"));
+            let _ = std::fs::remove_file(&fifo_path);
+            let ok = std::process::Command::new("mkfifo")
+                .arg(&fifo_path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            anyhow::ensure!(ok, "mkfifo {} failed", fifo_path.display());
+            let fifo = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&fifo_path)
+                .context("opening event fifo")?;
+            let tx_fifo = tx.clone();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(fifo).lines() {
+                    let Ok(line) = line else { break };
+                    if let Ok(ev) = serde_json::from_str::<Event>(&line) {
+                        if tx_fifo.send(ev).is_err() {
+                            break;
+                        }
                     }
                 }
-            }
-        });
+            });
+
+            fifo_path
+        };
 
         let launch = Launch {
             lua,
             probe,
             ctl: ctl_path.clone(),
+            #[cfg(unix)]
             fifo: fifo_path.clone(),
             log: log_path.clone(),
             nonce: nonce.clone(),
@@ -300,6 +316,21 @@ impl Worker {
             loop {
                 let started = Instant::now();
                 if let Some(mut c) = child.take() {
+                    #[cfg(windows)]
+                    if let Some(stdout) = c.stdout.take() {
+                        let sink = tx.clone();
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncBufReadExt, BufReader};
+                            let mut lines = BufReader::new(stdout).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                if let Ok(event) = serde_json::from_str::<Event>(&line)
+                                    && sink.send(event).is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        });
+                    }
                     tokio::select! {
                         _ = c.wait() => {}
                         _ = stop_rx.changed() => {
@@ -333,6 +364,7 @@ impl Worker {
         });
         Ok(Self {
             ctl_path,
+            #[cfg(unix)]
             fifo_path,
             log_path,
             nonce,
@@ -370,6 +402,7 @@ impl Worker {
         let _ = self.stop.send(true);
         let _ = self.supervisor.await;
         let _ = std::fs::remove_file(&self.ctl_path);
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.fifo_path);
         let _ = std::fs::remove_file(&self.log_path);
     }

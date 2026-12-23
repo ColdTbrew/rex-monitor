@@ -10,7 +10,7 @@ Open a shell on a busy host directly from the dashboard. No SSH or separate moni
 [![CI](https://github.com/ColdTbrew/rex-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/ColdTbrew/rex-monitor/actions/workflows/ci.yml)
 [![Release](https://github.com/ColdTbrew/rex-monitor/actions/workflows/release.yml/badge.svg)](https://github.com/ColdTbrew/rex-monitor/releases)
 ![Rust](https://img.shields.io/badge/rust-2024-orange?logo=rust)
-![Platforms](https://img.shields.io/badge/macOS%20·%20Linux-lightgrey)
+![Platforms](https://img.shields.io/badge/Windows%20·%20macOS%20·%20Linux-lightgrey)
 
 <img src="docs/screenshots/overview-168x51.png" alt="Three hosts with CPU trends, four GPU cards, a PULSE comparison and recent events" width="100%">
 
@@ -22,11 +22,32 @@ Open a shell on a busy host directly from the dashboard. No SSH or separate moni
 
 Intel Mac support ended with [v0.5.3](https://github.com/ColdTbrew/rex-monitor/releases/tag/v0.5.3). Linux x86-64 and ARM64 remain supported.
 
-You need the Rex CLI on your Apple Silicon Mac or Linux workstation. Register your Linux hosts in Rex first. Each host needs Bash and `/proc`. NVIDIA GPU metrics also require `nvidia-smi` on that host.
+You need the Rex CLI on Windows x64, Apple Silicon or Linux. Register your Linux hosts in Rex first. Each host needs Bash and `/proc`. NVIDIA GPU metrics also require `nvidia-smi` on that host.
+
+### Windows x64
+
+Run the native dashboard on Windows 10/11 x64 without WSL. The monitored hosts must run Linux. Download the `x86_64-pc-windows-msvc.zip` archive and its matching `.zip.sha256` from [Releases](https://github.com/ColdTbrew/rex-monitor/releases/latest) into an empty folder. Open a non-elevated PowerShell there and run the following commands.
+
+```powershell
+$zip = Get-Item .\rex-monitor-v*-x86_64-pc-windows-msvc.zip
+$expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
+if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash -ne $expected) {
+    throw "SHA-256 mismatch"
+}
+$dest = Join-Path $env:LOCALAPPDATA 'Programs\rex-monitor'
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest -Force
+$exe = Join-Path $dest "$($zip.BaseName)\rex-monitor.exe"
+rex hosts list --json
+& $exe rex install
+& $exe rex status
+& $exe
+```
+
+Skip the `rex install` and `rex status` lines for a standalone dashboard. Otherwise, press **Ctrl+B** followed by **M** to reopen it. Rex uses `%APPDATA%\rex\init.lua` unless `REX_CONFIG` is set. For automatic updates, keep the executable in a writable folder under your profile and run without elevation. To update manually in the same PowerShell session, run `& $exe --update`.
 
 ### 1. Install the CLI locally
 
-With an authenticated [GitHub CLI](https://cli.github.com/), run this block to download the latest stable release, check its SHA-256 checksum and install it in `~/.local/bin`. It replaces any existing binary at that path. For other options, see [manual installation](#manual-installation).
+On macOS or Linux, with an authenticated [GitHub CLI](https://cli.github.com/), run this block to download the latest stable release, check its SHA-256 checksum and install it in `~/.local/bin`. It replaces any existing binary at that path. For other options, see [manual installation](#manual-installation).
 
 ```sh
 (
@@ -99,7 +120,7 @@ rex-monitor --dump --count 30   # Print 30 JSON lines per host and exit
 
 From a remote session, the dashboard opens in a new local monitoring session. The picker uses the last saved readings and shows their age after 15 seconds.
 
-The installer registers the executable path and writes `plugins/rex-monitor/init.lua` beside your Rex config. It checks `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, then `~/.config/rex/init.lua`. If validation or reload fails, it restores the previous files.
+The installer registers the executable path and writes `plugins/rex-monitor/init.lua` beside your Rex config. On macOS and Linux it checks `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, then `~/.config/rex/init.lua`. If validation or reload fails, it restores the previous files.
 
 - **Missing actions?** Run `rex config check`, then `rex config reload`. Look for `rex_monitor_open`, `rex_monitor_tab` and `rex_monitor_pick` in `rex actions`.
 - **Shortcut conflict?** Check `rex keymap`. Remove any legacy manual `require("resource_monitor").setup(...)` call before reinstalling.
@@ -126,7 +147,7 @@ The installer registers the executable path and writes `plugins/rex-monitor/init
 
 ## Manual installation
 
-Download one archive and its matching `.sha256` file from [Releases](https://github.com/ColdTbrew/rex-monitor/releases/latest) into an empty directory.
+On Windows, follow the [PowerShell instructions](#windows-x64). On macOS and Linux, download one archive and its matching `.sha256` file from [Releases](https://github.com/ColdTbrew/rex-monitor/releases/latest) into an empty directory.
 
 | Platform | Archive suffix |
 |---|---|
@@ -169,7 +190,7 @@ Updates need local `curl` and a writable install directory. Automatic checks ski
 
 The Rust dashboard discovers hosts with `rex hosts list --json`. A local Lua collector runs under `rex do` and starts a temporary Bash probe in a hidden Rex block on each server. The probe reads Linux metrics and exits when keepalives expire. The collector only manages sessions labeled `rex-monitor`.
 
-Local dashboards with the same user, version, host list and interval share a collector. Different devices can reuse the same remote probe at the same version. The first probe sets the sampling interval. After two consecutive control read failures on a previously healthy host, the local collector restarts. Other hosts may briefly pause.
+Local dashboards with the same user, version, host list and interval share a collector via Unix sockets or local Windows named pipes. Different devices can reuse the same remote probe at the same version. The first probe sets the sampling interval. After two consecutive control read failures on a previously healthy host, the local collector restarts. Other hosts may briefly pause.
 
 Only matching collector versions supply data. An older probe is asked to stop before its replacement starts. If the remote version is newer and automatic updates are disabled, run `rex-monitor --update` and restart. In this case `--dump` exits with an error. When upgrading from v0.2.0 or earlier, first move unrelated shells out of old monitoring sessions and close old dashboards and dumps on all devices.
 

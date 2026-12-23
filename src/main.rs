@@ -108,6 +108,23 @@ pub fn apply_event(hosts: &mut Vec<Host>, ev: &Event, now: Instant) -> Option<us
     }
 }
 
+#[cfg(windows)]
+pub async fn terminated() {
+    use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+    let mut interrupt = ctrl_break().expect("Ctrl+Break handler");
+    let mut close = ctrl_close().expect("console close handler");
+    let mut logoff = ctrl_logoff().expect("logoff handler");
+    let mut shutdown = ctrl_shutdown().expect("shutdown handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = interrupt.recv() => {}
+        _ = close.recv() => {}
+        _ = logoff.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+}
+
+#[cfg(unix)]
 pub async fn terminated() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hup = signal(SignalKind::hangup()).expect("SIGHUP handler");

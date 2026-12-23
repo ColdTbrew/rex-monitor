@@ -56,7 +56,10 @@ for _, context in ipairs({ {}, {server = "s2", session_id = "remote"} }) do
   actions.rex_monitor_open(context)
   assert(events[1][1] == "local" and events[2][1] == "session.select" and events[2][2] == "new-local")
 end
-local open = io.open
+local open, getenv = io.open, os.getenv
+os.getenv = function(key)
+  if key ~= "OS" then return getenv(key) end
+end
 io.open = function(path)
   assert(path:match("/Library/Caches/rex%-monitor/snapshot.json$"))
   return { read = function() return "snapshot" end, close = function() end }
@@ -95,3 +98,33 @@ actions.rex_monitor_pick()
 assert(#events[1][2] == 1 and events[1][2][1].id == "s2")
 assert(events[2][1] == "session.select" and events[2][2] == "fallback-s2")
 print("ok   installed action host discovery and shell fallback")
+
+-- Windows runs programs directly, preserving paths with spaces as single arguments.
+local cache = [[C:\Users\개발 팀\AppData\Local]]
+local cli = [[C:\Program Files\Rex\rex.exe]]
+local bin = [[C:\Users\개발 팀\rex-monitor.exe]]
+os.getenv = function(key)
+  if key == "OS" then return "Windows_NT" end
+  if key == "LOCALAPPDATA" then return cache end
+  return getenv(key)
+end
+io.open = function(path)
+  assert(path == cache .. "/rex-monitor/snapshot.json")
+  return { read = function() return "snapshot" end, close = function() end }
+end
+rex.exec = function(argv)
+  assert(argv[1] == cli)
+  if argv[2] == "hosts" then return {ok=true, stdout="registry"} end
+  assert(argv[2] == "new" and argv[#argv] == bin)
+  return {ok=true, stdout="remote"}
+end
+events, pick = {}, nil
+plugin.setup({rex=cli, bin=bin})
+actions.rex_monitor_tab(ctx)
+assert(events[1][2].layout.block.options.command[1] == bin)
+actions.rex_monitor_open({server="remote"})
+assert(events[2][1] == "session.select")
+actions.rex_monitor_pick()
+assert(events[3][2][1].detail:find("55%", 1, true))
+io.open, os.getenv = open, getenv
+print("ok   Windows executable paths, snapshot lookup and host picker")
