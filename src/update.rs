@@ -50,7 +50,6 @@ impl Release {
 fn target() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
         ("linux", "aarch64") if cfg!(target_env = "gnu") => Ok("aarch64-unknown-linux-gnu"),
         ("linux", "x86_64") if cfg!(target_env = "gnu") => Ok("x86_64-unknown-linux-gnu"),
         _ => bail!("no release binary for this target"),
@@ -195,6 +194,7 @@ impl Installation {
 }
 
 pub fn manual(install: bool) -> Result<()> {
+    target()?;
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let installation = install
         .then(|| Installation::open(std::env::current_exe()?))
@@ -271,6 +271,7 @@ pub fn background(disabled: bool) -> Updates {
     let (wake, requests) = std::sync::mpsc::sync_channel(1);
     let updates = Updates { ready, wake };
     if disabled
+        || target().is_err()
         || cfg!(debug_assertions)
         || std::env::var_os("REX_MONITOR_NO_AUTO_UPDATE").is_some()
         || rustix::process::geteuid().is_root()

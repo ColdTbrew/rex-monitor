@@ -20,16 +20,17 @@ SSH도, 원격 에이전트도, 원격 설치물도 없이 Rex 서버만으로.
 
 ## 빠른 시작
 
+Intel Mac을 지원하는 마지막 버전은 [v0.5.3](https://github.com/ColdTbrew/rex-monitor/releases/tag/v0.5.3)입니다. Linux x86-64와 ARM64는 계속 지원합니다.
+
 로컬에는 Rex CLI와 로그인한 GitHub CLI(`gh`)가 필요합니다. 모니터링할 Linux 호스트는 Rex에 등록되어 있어야 하며 Bash와 `/proc`을 사용합니다. NVIDIA GPU 지표를 보려면 원격 호스트에 `nvidia-smi`가 있어야 합니다.
 
-아래 명령은 macOS 또는 Linux(glibc)에 맞는 최신 정식 릴리스를 받아 체크섬을 확인하고 `~/.local/bin/rex-monitor`에 설치합니다. 기존 파일이 있으면 교체합니다. GitHub CLI가 없다면 [직접 설치](#설치)를 참고하세요.
+아래 명령은 Apple Silicon Mac 또는 Linux(glibc)에 맞는 최신 정식 릴리스를 받아 체크섬을 확인하고 `~/.local/bin/rex-monitor`에 설치합니다. 기존 파일이 있으면 교체합니다. GitHub CLI가 없다면 [직접 설치](#설치)를 참고하세요.
 
 ```sh
 (
   set -eu
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)  target=aarch64-apple-darwin ;;
-    Darwin-x86_64) target=x86_64-apple-darwin ;;
     Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
     Linux-x86_64)  target=x86_64-unknown-linux-gnu ;;
     *) echo "Unsupported platform" >&2; exit 1 ;;
@@ -104,7 +105,6 @@ flowchart LR
 | 플랫폼 | 파일 |
 |---|---|
 | macOS (Apple Silicon) | `rex-monitor-vX.Y.Z-aarch64-apple-darwin.tar.gz` |
-| macOS (Intel) | `rex-monitor-vX.Y.Z-x86_64-apple-darwin.tar.gz` |
 | Linux x86_64 | `rex-monitor-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux arm64 | `rex-monitor-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` |
 
@@ -229,7 +229,7 @@ PATH="$PWD/tests/fake-bin:$PATH" cargo run                  # 가짜 호스트 3
 
 ## 릴리즈
 
-`Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 4개 타깃을 빌드해 릴리즈에 올립니다.
+`Cargo.toml`의 `version`을 올리고 같은 이름의 태그를 푸시하면 GitHub Actions가 3개 타깃을 빌드해 릴리즈에 올립니다.
 
 ```sh
 git tag v0.5.2 && git push origin v0.5.2

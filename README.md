@@ -20,7 +20,9 @@ Open a shell on a busy host directly from the dashboard. No SSH or separate moni
 
 ## Quick start
 
-You need the Rex CLI on your Mac or Linux workstation. Register your Linux hosts in Rex first. Each host needs Bash and `/proc`. NVIDIA GPU metrics also require `nvidia-smi` on that host.
+Intel Mac support ended with [v0.5.3](https://github.com/ColdTbrew/rex-monitor/releases/tag/v0.5.3). Linux x86-64 and ARM64 remain supported.
+
+You need the Rex CLI on your Apple Silicon Mac or Linux workstation. Register your Linux hosts in Rex first. Each host needs Bash and `/proc`. NVIDIA GPU metrics also require `nvidia-smi` on that host.
 
 ### 1. Install the CLI locally
 
@@ -31,7 +33,6 @@ With an authenticated [GitHub CLI](https://cli.github.com/), run this block to d
   set -eu
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)  target=aarch64-apple-darwin ;;
-    Darwin-x86_64) target=x86_64-apple-darwin ;;
     Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
     Linux-x86_64)  target=x86_64-unknown-linux-gnu ;;
     *) echo "Unsupported platform" >&2; exit 1 ;;
@@ -130,7 +131,6 @@ Download one archive and its matching `.sha256` file from [Releases](https://git
 | Platform | Archive suffix |
 |---|---|
 | macOS Apple Silicon | `aarch64-apple-darwin.tar.gz` |
-| macOS Intel | `x86_64-apple-darwin.tar.gz` |
 | Linux ARM64 (glibc) | `aarch64-unknown-linux-gnu.tar.gz` |
 | Linux x86-64 (glibc) | `x86_64-unknown-linux-gnu.tar.gz` |
 
