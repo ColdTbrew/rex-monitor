@@ -146,7 +146,7 @@ local function release(h)
     call(h, 'block.event', { session_id = h.sid, block_id = h.bid,
       event = { type = 'paste', payload = { text = 'n\n' } } })
   end
-  h.info, h.info_tries = nil, 0
+  h.info, h.info_delay, h.info_due = nil, nil, nil
   h.sid, h.bid, h.seq, h.mode, h.still = nil, nil, -1, 'n', 0
 end
 
@@ -259,6 +259,16 @@ local function compatible(h, body, sid, bid)
   return true
 end
 
+-- A one-shot response can be overwritten before either the owner or a
+-- subscriber reads it. Retry on fresh frames, at most every 30s after backoff.
+local function request_info(h)
+  local now = os.time()
+  if h.info_due and now < h.info_due then return end
+  h.info_delay = math.min(30, (h.info_delay or 1) * 2)
+  h.info_due = now + h.info_delay
+  send(h, 'i\n')
+end
+
 local function read_frame(h)
   local r, err = read_block(h, h.sid, h.bid)
   if not r then return nil, err end
@@ -272,7 +282,8 @@ local function read_frame(h)
   if not matched then return nil, why end
   if seq < h.seq then return nil, 'frame number went back' end
   -- A late local subscriber needs the one-shot I/GI records as well.
-  if body:find('\nI ', 1, true) then
+  local cores = tonumber(body:match('\nI %S+ %S+ (%d+)%s'))
+  if cores and cores > 0 then
     local info = {}
     for line in body:gmatch('[^\r\n]+') do
       if line:match('^G?I ') then info[#info + 1] = line end
@@ -280,9 +291,8 @@ local function read_frame(h)
     h.info = table.concat(info, '\n')
   elseif h.info then
     body = body:gsub('\nEND ', function() return '\n' .. h.info .. '\nEND ' end, 1)
-  elseif not h.created[h.sid] and (h.info_tries or 0) < 3 then
-    h.info_tries = (h.info_tries or 0) + 1
-    send(h, 'i\n')
+  else
+    request_info(h)
   end
   h.was_online, h.broken = true, 0
   h.seq, h.still, h.fails = seq, 0, 0
@@ -335,7 +345,7 @@ local function subscribe(h)
             h.sid, h.bid, h.lease = id, bid, lease
             meta(h)
             -- Ask for the one-shot host/GPU metadata without changing the owner's cadence.
-            send(h, 'i\n')
+            request_info(h)
             pcall(rex.sleep, 0.3)
             return read_frame(h)
           end

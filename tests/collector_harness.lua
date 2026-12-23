@@ -83,6 +83,44 @@ scenarios.frames_and_ticks = function()
   assert(#blk.events >= 4, 'keepalive every tick at default lease')
 end
 
+scenarios.recover_missing_cpu_count = function()
+  for _, shared in ipairs({false, true}) do
+    local a = new_server()
+    if shared then a.add_session('rex-monitor', { p = { label = 'rex-monitor-probe', seq = 5 } }) end
+    local call, requests, pending = a.call, {}, false
+    a.call = function(method, p)
+      local result, err = call(method, p)
+      if method == 'block.event' and p.event.payload.text == 'i\n' then
+        requests[#requests + 1] = os.time()
+        pending = true
+      elseif method == 'block.method' and p.method == 'format' and pending then
+        pending = false
+        -- Lose the first responses and reject a zero core count before recovery.
+        if #requests >= 4 then
+          local cores = #requests == 4 and 0 or 40
+          result.content = result.content:gsub('\nM ', '\nI dev-06 linux ' .. cores .. ' bash\nGI 0 gpu 80\nM ')
+        end
+      end
+      return result, err
+    end
+    local ev = run({ servers = { s6 = a }, ticks = 70, args = { hosts = 's6', probe = probe } })
+    assert(#requests == 5, 'expected retries until valid CPU count, got ' .. #requests)
+    assert(requests[5] - requests[4] >= 4, 'metadata retries must back off')
+    local recovered = 0
+    for _, e in ipairs(ev) do
+      if e.t == 'frame' then
+        if e.body:find('I dev-06 linux 40 ', 1, true) then
+          assert(e.body:find('GI 0 gpu 80', 1, true))
+          recovered = recovered + 1
+        else
+          assert(recovered == 0, 'metadata lost after recovery')
+        end
+      end
+    end
+    assert(recovered > 10, 'late subscribers need cached metadata')
+  end
+end
+
 scenarios.down_host_does_not_stop_others = function()
   local ok, bad = new_server(), new_server({ down = true })
   local ev = run({ servers = { s2 = ok, s6 = bad }, ticks = 6, args = { hosts = 's6,s2', probe = probe } })
