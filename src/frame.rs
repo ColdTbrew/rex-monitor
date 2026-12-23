@@ -45,6 +45,12 @@ pub struct Gpu {
     pub fan: Option<f32>,
 }
 
+impl Gpu {
+    pub fn vram_pct(&self) -> Option<f64> {
+        (self.mem_total_mib > 0.0).then(|| 100.0 * self.mem_used_mib / self.mem_total_mib)
+    }
+}
+
 pub const THROTTLE_POWER: u64 = 0x4;
 pub const THROTTLE_THERMAL: u64 = 0x20 | 0x40;
 pub const THROTTLE_HW: u64 = 0x8 | 0x80;

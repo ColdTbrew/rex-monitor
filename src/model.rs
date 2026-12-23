@@ -16,6 +16,14 @@ impl Ring {
         }
         self.buf.push_back(v as f32);
     }
+    // Keep only consecutive valid readings so gaps never appear as zero usage.
+    fn push_reading(&mut self, value: Option<f64>) {
+        if let Some(v) = value {
+            self.push(v);
+        } else {
+            self.buf.clear();
+        }
+    }
     pub fn tail(&self, n: usize) -> Vec<f64> {
         let skip = self.buf.len().saturating_sub(n);
         self.buf.iter().skip(skip).map(|&v| v as f64).collect()
@@ -167,12 +175,19 @@ pub enum Status {
 }
 
 #[derive(Debug, Default, Clone)]
+pub struct GpuHistory {
+    pub util: Ring,
+    pub vram: Ring,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct History {
     pub cpu: Ring,
     pub mem: Ring,
     pub load_pc: Ring,
     pub gpu: Ring,
-    pub by_gpu: std::collections::BTreeMap<u32, Ring>,
+    pub vram: Ring,
+    pub by_gpu: std::collections::BTreeMap<u32, GpuHistory>,
     pub rx: Ring,
     pub tx: Ring,
 }
@@ -585,11 +600,9 @@ impl Host {
             .by_gpu
             .retain(|id, _| f.gpus.iter().any(|g| g.index == *id));
         for g in &f.gpus {
-            self.hist
-                .by_gpu
-                .entry(g.index)
-                .or_default()
-                .push(g.util as f64);
+            let history = self.hist.by_gpu.entry(g.index).or_default();
+            history.util.push(g.util as f64);
+            history.vram.push_reading(g.vram_pct());
         }
         if f.cores.is_empty() {
             if let Some(p) = &mut self.frame {
@@ -608,6 +621,7 @@ impl Host {
         if let Some(g) = self.gpu_avg() {
             self.hist.gpu.push(g);
         }
+        self.hist.vram.push_reading(self.vram_pct());
         self.last_frame = Some(now);
         self.link = Link::Online;
         self.error = None;

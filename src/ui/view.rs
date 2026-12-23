@@ -761,11 +761,73 @@ fn big(buf: &mut Buffer, x: u16, y: u16, v: Option<f64>, st: Style, pct_st: Styl
     put(buf, x + pct, y + 2, "%", pct_st, max.min(1));
 }
 
-fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: bool) {
+fn compact_gpu_chart(
+    buf: &mut Buffer,
+    t: &Theme,
+    history: &Ring,
+    vram: &Ring,
+    area: Rect,
+    dim: bool,
+) {
+    let (x, width, height, bottom) = (area.x, area.width, area.height, area.bottom());
+    // Eighth-blocks preserve 16 levels in a two-line chart.
+    let half = width / 2;
+    for (series, x, width, memory) in [
+        (history, x, half, false),
+        (vram, x + half + 1, width - half - 1, true),
+    ] {
+        let samples = series.tail(width as usize);
+        let start = x + width - samples.len() as u16;
+        for (j, value) in samples.into_iter().enumerate() {
+            let levels = height * 8;
+            let filled = (value.clamp(0.0, 100.0) * levels as f64 / 100.0).round() as u16;
+            for row in 0..height {
+                let units = filled.saturating_sub(row * 8).min(8);
+                if units == 0 && row > 0 {
+                    break;
+                }
+                let ch = if units == 0 {
+                    '▁'
+                } else {
+                    glyph::BLOCKS[units as usize - 1]
+                };
+                let pct = 100.0 * (row * 8 + units) as f64 / levels as f64;
+                let ink = if dim {
+                    t.dim()
+                } else if memory {
+                    t.headline(Level::Ok, true)
+                } else if t.mono() {
+                    Style::new()
+                } else {
+                    Style::new().fg(t.heat(pct))
+                };
+                buf[(start + j as u16, bottom - 1 - row)]
+                    .set_char(ch)
+                    .set_style(ink);
+            }
+        }
+    }
+}
+
+fn card_chart(
+    buf: &mut Buffer,
+    app: &App,
+    history: &Ring,
+    vram: Option<&Ring>,
+    mut area: Rect,
+    dim: bool,
+) {
     if area.width < 2 || area.height == 0 {
         return;
     }
     let t = &app.theme;
+    if area.height <= 2
+        && area.width >= 3
+        && let Some(vram) = vram
+    {
+        compact_gpu_chart(buf, t, history, vram, area, dim);
+        return;
+    }
     let footer = area.height >= 6 && area.width >= 22;
     if footer {
         area.height -= 1;
@@ -793,6 +855,19 @@ fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: 
     }
     let rows = area.height as usize;
     let trace = glyph::trace(&data, cols, rows);
+    let memory = vram.filter(|v| v.len() > 0).map(|v| {
+        let samples = v.tail(data.len());
+        // A missing capacity resets VRAM only. Align its remaining samples to UTIL.
+        let offset = ((data.len() - samples.len()) * cols)
+            .div_ceil((data.len() - 1).max(1))
+            .min(cols - 1);
+        (offset, glyph::trace(&samples, cols - offset, rows))
+    });
+    let violet = if dim {
+        t.dim()
+    } else {
+        t.headline(Level::Ok, true)
+    };
     for (row, line) in trace.chunks_exact(cols).enumerate() {
         let level = 100.0 * (rows - 1 - row) as f64 / (rows - 1).max(1) as f64;
         let ink = if dim {
@@ -805,13 +880,29 @@ fn card_chart(buf: &mut Buffer, app: &App, history: &Ring, mut area: Rect, dim: 
         .add_modifier(Modifier::BOLD);
         for col in 0..width {
             let source = col.saturating_sub(left).min(cols - 1);
-            let ch = match (col, line[source]) {
+            let cap = |symbol| match (col, symbol) {
                 (c, '─' | '╯' | '╮') if c < left => '─',
                 (c, '─' | '╭' | '╰') if c >= left + cols => '─',
                 (c, _) if c < left || c >= left + cols => ' ',
                 (_, ch) => ch,
             };
+            let ch = cap(line[source]);
             let cell = &mut buf[(area.x + col as u16, area.y + row as u16)];
+            if let Some((offset, line)) = &memory
+                && source >= *offset
+            {
+                let mem = cap(line[row * (cols - offset) + source - offset]);
+                // Alternate coincident runs, keeping the solid UTIL corners intact.
+                if mem != ' ' && (ch == ' ' || (ch == '─' && mem == '─' && col % 2 == 1)) {
+                    cell.set_char(match mem {
+                        '─' => '╌',
+                        '│' => '╎',
+                        other => other,
+                    })
+                    .set_style(violet);
+                    continue;
+                }
+            }
             if ch != ' ' {
                 cell.set_char(ch).set_style(ink);
             }
@@ -992,7 +1083,7 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
             (mid + 2, area.right() - mid - 2)
         };
         let util = g.util as f64;
-        let mem = (g.mem_total_mib > 0.0).then(|| 100.0 * g.mem_used_mib / g.mem_total_mib);
+        let mem = g.vram_pct();
         let gpu_st = if dim {
             t.dim()
         } else {
@@ -1006,7 +1097,18 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
         let header = if large {
             let half = width / 2;
             put(buf, x, y, &format!("GPU {}", g.index), t.dim(), half);
-            put(buf, x + half, y, "VRAM", t.dim(), width - half);
+            put(
+                buf,
+                x + half,
+                y,
+                if bottom - y >= 7 {
+                    "VRAM ╌╌"
+                } else {
+                    "VRAM"
+                },
+                t.dim(),
+                width - half,
+            );
             big(buf, x, y + 1, Some(util), gpu_st, t.dim(), half);
             big(buf, x + half, y + 1, mem, mem_st, t.dim(), width - half);
             4
@@ -1028,41 +1130,11 @@ fn gpu_grid(buf: &mut Buffer, app: &App, h: &Host, area: Rect, dim: bool) -> boo
             1
         };
         if let Some(history) = h.hist.by_gpu.get(&g.index) {
-            let height = bottom - y - header;
-            if height <= 2 {
-                // Eighth-blocks preserve 16 levels in a two-line chart.
-                let samples = history.tail(width as usize);
-                let start = x + width - samples.len() as u16;
-                for (j, value) in samples.into_iter().enumerate() {
-                    let levels = height * 8;
-                    let filled = (value.clamp(0.0, 100.0) * levels as f64 / 100.0).round() as u16;
-                    for row in 0..height {
-                        let units = filled.saturating_sub(row * 8).min(8);
-                        if units == 0 && row > 0 {
-                            break;
-                        }
-                        let ch = if units == 0 {
-                            '▁'
-                        } else {
-                            glyph::BLOCKS[units as usize - 1]
-                        };
-                        let pct = 100.0 * (row * 8 + units) as f64 / levels as f64;
-                        let ink = if dim || t.mono() {
-                            gpu_st
-                        } else {
-                            Style::new().fg(t.heat(pct))
-                        };
-                        buf[(start + j as u16, bottom - 1 - row)]
-                            .set_char(ch)
-                            .set_style(ink);
-                    }
-                }
-                continue;
-            }
             card_chart(
                 buf,
                 app,
-                history,
+                &history.util,
+                Some(&history.vram),
                 Rect::new(x, y + header, width, bottom - y - header),
                 dim,
             );
@@ -1084,7 +1156,7 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
         y = top.bottom();
     } else {
         put(buf, x, y, "GPU", t.dim(), tw);
-        put(buf, mx, y, "VRAM", t.dim(), tw / 2);
+        put(buf, mx, y, "VRAM ╌╌", t.dim(), tw / 2);
         y += 1;
         let util = tween(app, &h.hist.gpu, h, now).or(h.gpu_avg());
         let vram = h.vram_pct();
@@ -1113,6 +1185,7 @@ fn draw_full_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Insta
             buf,
             app,
             &h.hist.gpu,
+            Some(&h.hist.vram),
             Rect::new(x, y, tw, chart_height),
             dim,
         );
@@ -1295,6 +1368,7 @@ fn draw_full(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: Instant) {
         buf,
         app,
         &h.hist.cpu,
+        None,
         Rect::new(x, y, tw, chart_height),
         dim,
     );
@@ -1533,14 +1607,12 @@ fn draw_compact_training(buf: &mut Buffer, app: &App, h: &Host, r: Rect, now: In
             );
         }
     }
-    spark(
+    card_chart(
         buf,
         app,
-        x,
-        r.y + 3,
-        &h.hist.gpu.tail(tw as usize),
-        tw,
-        &NEUTRAL,
+        &h.hist.gpu,
+        Some(&h.hist.vram),
+        Rect::new(x, r.y + 3, tw, 1),
         dim,
     );
     job_line(buf, app, h, x, r.y + 4, tw);
@@ -2908,7 +2980,7 @@ mod tests {
         history.push(50.0);
         let area = Rect::new(0, 0, 12, 10);
         let mut buf = Buffer::empty(area);
-        card_chart(&mut buf, &app, &history, area, false);
+        card_chart(&mut buf, &app, &history, None, area, false);
         assert_eq!(buf[(0, 0)].symbol(), "─");
         assert_eq!(buf[(0, 0)].fg, app.theme.trace(100.0));
         assert_eq!(buf[(11, 5)].symbol(), "─");
@@ -2931,7 +3003,7 @@ mod tests {
         }
         let area = Rect::new(1, 2, 24, 7);
         let mut buf = Buffer::empty(area);
-        card_chart(&mut buf, &app, &history, area, false);
+        card_chart(&mut buf, &app, &history, None, area, false);
         assert_eq!(buf[(1, 7)].symbol(), "─");
         assert_eq!(buf[(24, 2)].symbol(), "─");
         assert_ne!(buf[(1, 7)].fg, buf[(24, 2)].fg);
@@ -2967,6 +3039,54 @@ mod tests {
     }
 
     #[test]
+    fn gpu_chart_shows_both_series_even_when_they_coincide() {
+        let app = App::new(2);
+        let mut util = Ring::default();
+        let mut mem = Ring::default();
+        for _ in 0..2 {
+            util.push(0.0);
+            mem.push(50.0);
+        }
+        let area = Rect::new(0, 0, 20, 5);
+        let mut buf = Buffer::empty(area);
+        card_chart(&mut buf, &app, &util, Some(&mem), area, false);
+        assert_eq!(buf[(10, 2)].symbol(), "╌");
+        assert_eq!(buf[(10, 4)].symbol(), "─");
+        let mut buf = Buffer::empty(area);
+        card_chart(&mut buf, &app, &mem, Some(&mem), area, true);
+        assert_eq!(buf[(10, 2)].symbol(), "─");
+        assert_eq!(buf[(11, 2)].symbol(), "╌");
+        let tiny = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(tiny);
+        card_chart(&mut buf, &app, &util, Some(&mem), tiny, false);
+        assert_eq!(buf[(9, 0)].symbol(), "▁");
+        assert_eq!(buf[(19, 0)].symbol(), "▄");
+    }
+
+    #[test]
+    fn gpu_history_tracks_capacity_and_resets_missing_readings() {
+        let mut h = Host::new("gpu");
+        for (n, readings) in [
+            (1, "G 0,10,50,100 0\nG 1,30,30,300 0"),
+            (2, "G 0,30,10,0 0"),
+        ] {
+            h.apply(
+                crate::frame::parse(&format!("N {n} \nC 1 0 1 8\n{readings}\nEND {n}")).unwrap(),
+                Instant::now(),
+            );
+            if n == 1 {
+                assert_eq!(h.hist.vram.last(), Some(20.0));
+                assert_eq!(h.hist.by_gpu[&0].vram.last(), Some(50.0));
+                assert_eq!(h.hist.by_gpu[&1].vram.last(), Some(10.0));
+            }
+        }
+        assert_eq!(h.hist.vram.last(), None);
+        assert_eq!(h.hist.by_gpu[&0].vram.last(), None);
+        assert_eq!(h.hist.by_gpu[&0].util.len(), 2);
+        assert!(!h.hist.by_gpu.contains_key(&1));
+    }
+
+    #[test]
     fn multi_gpu_cards_keep_device_histories_and_fit_two_columns() {
         let app = App::new(2);
         let mut h = Host::new("s15");
@@ -2979,7 +3099,7 @@ mod tests {
                 crate::frame::parse(&format!("{body}END {n}")).unwrap(),
                 Instant::now(),
             );
-            assert_eq!(h.hist.by_gpu[&1].last(), Some(99.0));
+            assert_eq!(h.hist.by_gpu[&1].util.last(), Some(99.0));
             for width in [34, 45, 46, 47, 48, 49, 55, 56, 57, 80] {
                 for height in [6, 10, 11, 12, 15] {
                     let area = Rect::new(1, 2, width, height);

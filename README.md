@@ -68,6 +68,7 @@ Press **Ctrl+B**, release it, then press **M**. Use the arrow keys to select a h
 
 - **Find a busy server.** Compare utilization across hosts in PULSE. Press **s** to sort by CPU, memory, load per core or alerts. Press **/** to filter by name.
 - **Inspect a workload.** Check CPU history, individual cores, memory and processes. Larger cards show utilization and VRAM for each GPU. Smaller terminals switch to a summary.
+- **Compare GPU and VRAM usage.** The solid line shows GPU utilization and the purple dashed line shows VRAM usage on the same 0–100% scale. In one- or two-row charts, GPU history is on the left and VRAM on the right. Average and peak values refer to GPU utilization.
 - **Follow a spike.** Press **z** to cycle through 2, 5 and 15 minutes of history. Press **p** to freeze the current view while other views continue updating.
 
 <table>
